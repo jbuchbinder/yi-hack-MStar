@@ -112,7 +112,7 @@ This custom firmware contains features replicated from the [yi-hack-MStar](https
 - ADDITIONAL FEATURES
   - Google Drive synchronization - https://github.com/roleoroleo/yi-hack-MStar.gdrive
   - Microsoft OneDrive synchronization - https://github.com/denven/yihack-onedrive-uploader  
-  - rsync synchronization thanks to @hetzbh - https://github.com/hetzbh/yi-cams-backup
+  - rsync synchronization thanks to @hetzbh - https://github.com/hermitcrabslab/yi-cams-backup
 
 ## RTSP Server
 I wrote a daemon that reads the video stream directly from the kernel driver memory and sends it to an application based on live555.
