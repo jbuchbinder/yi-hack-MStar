@@ -40,3 +40,6 @@ src/yi-tools/yi-cgi
 src/yi-tools/yi-service
 src/yi-tools/_install
 src/yi-tools/root
+
+# Local Hermes planning/scratch workspace
+/.hermes/
