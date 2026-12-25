@@ -9,12 +9,19 @@ yi-conf: yi-conf.o
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
 	$(STRIP) $@
 
+yi-watchdog: yi-watchdog.o
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
+	$(STRIP) $@
+
 yi-conf.o: yi-conf.c
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-install: yi-conf
+yi-watchdog.o: yi-watchdog.c
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+install: yi-conf yi-watchdog
 	mkdir -p ./_install/bin
-	cp yi-conf ./_install/bin/
+	cp yi-conf yi-watchdog ./_install/bin/
 
 clean:
-	rm -f yi-conf yi-conf.o
+	rm -f yi-conf yi-watchdog yi-conf.o yi-watchdog.o

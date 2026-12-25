@@ -38,3 +38,4 @@ src/yi-tools/yi-conf
 src/yi-tools/yi-watchdog
 src/yi-tools/yi-cgi
 src/yi-tools/_install
+src/yi-tools/root
