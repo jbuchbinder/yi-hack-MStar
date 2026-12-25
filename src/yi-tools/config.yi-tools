@@ -1,1 +1,1 @@
-TOOLS=yi-conf yi-watchdog
+TOOLS=yi-conf yi-watchdog yi-cgi
