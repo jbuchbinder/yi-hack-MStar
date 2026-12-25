@@ -142,6 +142,17 @@ If you enable all the services you may have some problems.
 For example, enabling both rtsp streams is not recommended.
 Disable cloud is recommended to save resources.
 
+To reduce the CPU cost of the shell control plane, a few hot helpers are
+compiled ARM binaries built by `src/yi-tools` during the standard build:
+
+- `bin/yi-conf` replaces the `grep|cut` config reads used by the scripts
+  (`get_config`).
+- `bin/yi-watchdog` is the RTSP/MQTT/Wi-Fi watchdog; `script/wd.sh` is a
+  thin wrapper that `exec`s it.
+- `www/cgi-bin/get_configs.sh`, `links.sh`, `service.sh`,
+  `camera_settings.sh` and `snapshot.sh` are compiled handlers (the original
+  shell sources remain under `src/www/httpd/cgi-bin/` as the fallback).
+
 ## Supported cameras
 Currently this project supports only the following cameras:
 
