@@ -34,6 +34,8 @@ install: yi-conf yi-watchdog yi-cgi
 	cp yi-conf yi-watchdog ./_install/bin/
 	mkdir -p ./_install/www/cgi-bin
 	cp yi-cgi ./_install/www/cgi-bin/get_configs.sh
+	cp yi-cgi ./_install/www/cgi-bin/links.sh
+	cp yi-cgi ./_install/www/cgi-bin/service.sh
 
 clean:
 	rm -f yi-conf yi-cgi yi-watchdog yi-conf.o yi_conf.o yi-cgi.o yi-watchdog.o
