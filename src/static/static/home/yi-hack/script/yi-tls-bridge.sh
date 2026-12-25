@@ -36,7 +36,11 @@ UPRESOLV=/tmp/resolv.conf.upstream
 
 get_config()
 {
-    /home/yi-hack/bin/yi-conf get "$1" "$CONF_FILE"
+    while IFS= read -r _line; do
+        case $_line in
+            "$1="*) printf '%s' "${_line#*=}"; return ;;
+        esac
+    done < "$CONF_FILE"
 }
 
 log()
@@ -52,7 +56,18 @@ enabled()
 
 valid_host()
 {
-    echo "$1" | grep -Eq '^api(\.[a-z0-9-]+)?\.xiaoyi\.com(\.tw)?$'
+    case $1 in
+        api.xiaoyi.com|api.xiaoyi.com.tw)
+            return 0 ;;
+        api.*.xiaoyi.com|api.*.xiaoyi.com.tw)
+            _sub=${1#api.}
+            _sub=${_sub%%.xiaoyi.com*}
+            case $_sub in
+                ''|*[!a-z0-9-]*) return 1 ;;
+            esac
+            return 0 ;;
+    esac
+    return 1
 }
 
 # Undo the CA bundle change, e.g. after TLS_BRIDGE was switched off.
@@ -99,9 +114,15 @@ snapshot_upstream()
     if [ -s $UPRESOLV.new ]; then mv $UPRESOLV.new $UPRESOLV; else rm -f $UPRESOLV.new; fi
 }
 
+resolv_is_bridge()
+{
+    IFS= read -r _r < "$RESOLV" 2>/dev/null || return 1
+    [ "$_r" = "nameserver 127.0.0.1" ]
+}
+
 point_dns_to_bridge()
 {
-    [ "$(cat $RESOLV 2>/dev/null)" = "nameserver 127.0.0.1" ] && return 0
+    resolv_is_bridge && return 0
     snapshot_upstream
     [ -s $UPRESOLV ] || return 1
     echo "nameserver 127.0.0.1" > $RESOLV.new && mv $RESOLV.new $RESOLV
@@ -131,17 +152,20 @@ trim_log()
 
 current_host()
 {
-    H="$(cat $HINT 2>/dev/null)"
-    [ -n "$H" ] || H="$(cat $KEYDIR/host 2>/dev/null)"
+    H=""
+    IFS= read -r H < "$HINT" 2>/dev/null || true
+    [ -n "$H" ] || IFS= read -r H < "$KEYDIR/host" 2>/dev/null || true
     valid_host "$H" && echo "$H"
 }
 
 supervise()
 {
     fails=0
+    trim_every=0
     block_ips
     while true; do
-        trim_log
+        if [ $((trim_every % 1000)) -eq 0 ]; then trim_log; fi
+        trim_every=$((trim_every + 1))
         HOST="$(current_host)"
         if [ -z "$HOST" ]; then
             sleep 5 # waiting for the first cloudAPI call to tell us the region
@@ -195,6 +219,7 @@ start()
         return 0
     fi
     [ -f $FAILED ] && return 0
+    [ -d $LOCK ] && return 0
     mkdir $LOCK 2>/dev/null || return 0
     # exec-redirects in a subshell: a redirect on the function call itself makes
     # ash keep a copy of the caller's stdout in a high fd, which the background
@@ -213,7 +238,9 @@ case "$1" in
                 H="${2#https://}"
                 H="${H%%/*}"
                 H="${H%%:*}"
-                if valid_host "$H" && [ "$(cat $HINT 2>/dev/null)" != "$H" ]; then
+                _cur=""
+                IFS= read -r _cur < "$HINT" 2>/dev/null || true
+                if valid_host "$H" && [ "$_cur" != "$H" ]; then
                     echo "$H" > $HINT
                 fi
                 break
