@@ -30,17 +30,29 @@ void handle_config(const char *key, const char *value)
         if (strlen(value) < sizeof(mqtt_conf.host))
             strcpy(mqtt_conf.host, value);
     } else if(strcmp(key, "MQTT_CLIENT_ID")==0) {
-        mqtt_conf.client_id = malloc((char) strlen(value) + 1 + 2);
-        sprintf(mqtt_conf.client_id, "%s_c", value);
+        free(mqtt_conf.client_id);
+        mqtt_conf.client_id = malloc(strlen(value) + 1 + 2);
+        if (mqtt_conf.client_id != NULL) {
+            sprintf(mqtt_conf.client_id, "%s_c", value);
+        }
     } else if(strcmp(key, "MQTT_PREFIX")==0) {
-        mqtt_conf.mqtt_prefix_cmnd = malloc((char) strlen(value) + 1 + 7);
-        sprintf(mqtt_conf.mqtt_prefix_cmnd, "%s/cmnd/#", value);
+        free(mqtt_conf.mqtt_prefix_cmnd);
+        mqtt_conf.mqtt_prefix_cmnd = malloc(strlen(value) + 1 + 7);
+        if (mqtt_conf.mqtt_prefix_cmnd != NULL) {
+            sprintf(mqtt_conf.mqtt_prefix_cmnd, "%s/cmnd/#", value);
+        }
     } else if(strcmp(key, "MQTT_USER") == 0) {
-        mqtt_conf.user = malloc((char) strlen(value) + 1);
-        strcpy(mqtt_conf.user, value);
+        free(mqtt_conf.user);
+        mqtt_conf.user = malloc(strlen(value) + 1);
+        if (mqtt_conf.user != NULL) {
+            strcpy(mqtt_conf.user, value);
+        }
     } else if(strcmp(key, "MQTT_PASSWORD") == 0) {
-        mqtt_conf.password = malloc((char) strlen(value) + 1);
-        strcpy(mqtt_conf.password, value);
+        free(mqtt_conf.password);
+        mqtt_conf.password = malloc(strlen(value) + 1);
+        if (mqtt_conf.password != NULL) {
+            strcpy(mqtt_conf.password, value);
+        }
     } else if(strcmp(key, "MQTT_PORT") == 0) {
         errno = 0;
         nvalue = strtol(value, NULL, 10);
@@ -73,10 +85,10 @@ void handle_config(const char *key, const char *value)
 
 int mqtt_free_conf(mqtt_conf_t *conf){
     if (conf != NULL) {
-        if (conf->client_id != NULL) free(conf->client_id);
-        if (conf->mqtt_prefix_cmnd != NULL) free(conf->mqtt_prefix_cmnd);
-        if (conf->user != NULL) free(conf->user);
-        if (conf->password != NULL) free(conf->password);
+        if (conf->client_id != NULL) { free(conf->client_id); conf->client_id = NULL; }
+        if (conf->mqtt_prefix_cmnd != NULL) { free(conf->mqtt_prefix_cmnd); conf->mqtt_prefix_cmnd = NULL; }
+        if (conf->user != NULL) { free(conf->user); conf->user = NULL; }
+        if (conf->password != NULL) { free(conf->password); conf->password = NULL; }
     }
     return 0;
 }
@@ -87,6 +99,7 @@ int mqtt_init_conf(mqtt_conf_t *conf)
 
     strcpy(conf->host, "127.0.0.1");
     strcpy(conf->bind_address, "0.0.0.0");
+    conf->client_id = NULL;
     conf->user = NULL;
     conf->password = NULL;
     conf->port = 1883;

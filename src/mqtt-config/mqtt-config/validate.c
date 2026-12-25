@@ -1,4 +1,7 @@
 #include "validate.h"
+#include <unistd.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 
 char *config_params[PARAM_NUM][PARAM_OPTIONS] = {
     { "system", "HTTPD", "bool", "", "", "" , "", "", "" },
@@ -196,4 +199,123 @@ int extract_param(char *param, char *file, char *key, int index)
     }
 
     return ret;
+}
+
+static void run_argv(const char *path, char *const argv[], char *envs[], int envc)
+{
+    pid_t pid = fork();
+    if (pid == 0) {
+        for (int i = 0; i < envc; i++) {
+            char *eq = strchr(envs[i], '=');
+            if (eq != NULL) {
+                *eq = '\0';
+                setenv(envs[i], eq + 1, 1);
+                *eq = '=';
+            }
+        }
+        if (path != NULL) {
+            execv(path, argv);
+        } else {
+            execvp(argv[0], argv);
+        }
+        _exit(127);
+    }
+    if (pid > 0) {
+        int status;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) { }
+    }
+}
+
+void run_script(const char *path, const char *arg)
+{
+    char *argv[3];
+    char *envs[1];
+
+    argv[0] = (char *)path;
+    argv[1] = (char *)(arg != NULL ? arg : "");
+    argv[2] = NULL;
+    run_argv(path, argv, envs, 0);
+}
+
+/*
+ * Execute an ipc_cmd-style command template (e.g. "ipc_cmd -t %s" or
+ * QUERY_STRING="action=step&dir=%s" /home/yi-hack/www/cgi-bin/ptz.sh")
+ * directly with fork/exec instead of spawning /bin/sh via system().
+ */
+void run_command_pattern(const char *pattern, const char *arg)
+{
+    char buf[512];
+    char *argv[20];
+    char *envs[8];
+    int argc = 0, envc = 0;
+
+    if (strstr(pattern, "%s") != NULL) {
+        if (snprintf(buf, sizeof(buf), pattern, arg != NULL ? arg : "") >= (int)sizeof(buf)) {
+            return;
+        }
+    } else {
+        if (snprintf(buf, sizeof(buf), "%s", pattern) >= (int)sizeof(buf)) {
+            return;
+        }
+    }
+
+    char *p = buf;
+    while (*p != '\0' && argc < 19) {
+        while (*p == ' ' || *p == '\t') {
+            p++;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        char *start = p;
+        char *w = p;
+        char *r = p;
+        char quote = '\0';
+        while (*r != '\0') {
+            char c = *r;
+            if (quote != '\0') {
+                if (c == quote) {
+                    quote = '\0';
+                } else {
+                    *w++ = c;
+                }
+                r++;
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+                r++;
+            } else if (c == ' ' || c == '\t') {
+                break;
+            } else {
+                *w++ = c;
+                r++;
+            }
+        }
+        int more = (*r != '\0');
+        *w = '\0';
+        p = more ? r + 1 : r;
+
+        char *eq = strchr(start, '=');
+        int is_env = 0;
+        if (eq != NULL && eq != start && argc == 0) {
+            is_env = 1;
+            for (char *c = start; c < eq; c++) {
+                if (!((*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z') ||
+                      (*c >= '0' && *c <= '9') || *c == '_')) {
+                    is_env = 0;
+                    break;
+                }
+            }
+        }
+        if (is_env && envc < 8) {
+            envs[envc++] = start;
+        } else if (!is_env) {
+            argv[argc++] = start;
+        }
+    }
+
+    if (argc == 0) {
+        return;
+    }
+    argv[argc] = NULL;
+    run_argv(NULL, argv, envs, envc);
 }

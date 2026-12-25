@@ -120,8 +120,7 @@ void message_callback(struct mosquitto *mosq, void *obj, const struct mosquitto_
     char *slash;
     bool match = 0;
     int len;
-    char ipc_cmd_param[2];
-    char cmd_line[1024];
+    char ipc_cmd_param[256];
     char *s;
 
     if (debug) printf("Received message '%.*s' for topic '%s'\n", message->payloadlen, (char*) message->payload, message->topic);
@@ -167,9 +166,8 @@ void message_callback(struct mosquitto *mosq, void *obj, const struct mosquitto_
         }
         if ((message->payload == NULL) || (strlen(message->payload) == 0)) {
             // Send response with a dump of the configuration
-            sprintf(cmd_line, "%s %s", CONF2MQTT_SCRIPT, file);
-            if (debug) printf("Running system command \"%s\"\n", cmd_line);
-            system(cmd_line);
+            if (debug) printf("Running \"%s %s\"\n", CONF2MQTT_SCRIPT, file);
+            run_script(CONF2MQTT_SCRIPT, file);
         }
         return;
     }
@@ -202,9 +200,8 @@ void message_callback(struct mosquitto *mosq, void *obj, const struct mosquitto_
         // Check if we need to run ipc_cmd
         if (extract_param(ipc_cmd_param, file, param, 8) == 0) {
             if (ipc_cmd_param[0] != '\0') {
-                sprintf(cmd_line, ipc_cmd_param, (char *) message->payload);
-                if (debug) printf("Running system command \"%s\"\n", cmd_line);
-                system(cmd_line);
+                if (debug) printf("Running command \"%s\" with \"%s\"\n", ipc_cmd_param, (char *) message->payload);
+                run_command_pattern(ipc_cmd_param, (char *) message->payload);
             } else {
                 sprintf(conf_file, "%s/%s.conf", CONF_FILE_PATH, file);
                 if (debug) fprintf(stderr, "Updating file \"%s\", parameter \"%s\" with value \"%s\"\n", file, param, (char *) message->payload);

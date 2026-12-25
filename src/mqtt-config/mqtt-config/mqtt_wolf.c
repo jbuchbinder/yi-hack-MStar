@@ -293,8 +293,7 @@ static int mqtt_message_cb(MqttClient *client, MqttMessage *msg,
     char conf_file[256];
     char *slash;
     int len;
-    char ipc_cmd_param[2];
-    char cmd_line[1024];
+    char ipc_cmd_param[256];
     char *s;
     char value[MAX_VALUE_LENGTH];
 
@@ -341,9 +340,8 @@ static int mqtt_message_cb(MqttClient *client, MqttMessage *msg,
         }
         if ((msg->buffer == NULL) || (msg->buffer_len == 0)) {
             // Send response with a dump of the configuration
-            sprintf(cmd_line, "%s %s", CONF2MQTT_SCRIPT, file);
-            if (debug) printf("Running system command \"%s\"\n", cmd_line);
-            system(cmd_line);
+            if (debug) printf("Running \"%s %s\"\n", CONF2MQTT_SCRIPT, file);
+            run_script(CONF2MQTT_SCRIPT, file);
         }
         return MQTT_CODE_ERROR_BAD_ARG;
     }
@@ -383,9 +381,8 @@ static int mqtt_message_cb(MqttClient *client, MqttMessage *msg,
         // Check if we need to run ipc_cmd
         if (extract_param(ipc_cmd_param, file, param, 8) == 0) {
             if (ipc_cmd_param[0] != '\0') {
-                sprintf(cmd_line, ipc_cmd_param, value);
-                if (debug) printf("Running system command \"%s\"\n", cmd_line);
-                system(cmd_line);
+                if (debug) printf("Running command \"%s\" with \"%s\"\n", ipc_cmd_param, value);
+                run_command_pattern(ipc_cmd_param, value);
             } else {
                 sprintf(conf_file, "%s/%s.conf", CONF_FILE_PATH, file);
                 if (debug) fprintf(stderr, "Updating file \"%s\", parameter \"%s\" with value \"%s\"\n", file, param, value);
