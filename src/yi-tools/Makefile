@@ -13,6 +13,10 @@ yi-cgi: yi-cgi.o yi_conf.o
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
 	$(STRIP) $@
 
+yi-service: yi-service.o
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
+	$(STRIP) $@
+
 yi-watchdog: yi-watchdog.o
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
 	$(STRIP) $@
@@ -26,12 +30,15 @@ yi_conf.o: yi_conf.c yi_conf.h
 yi-cgi.o: yi-cgi.c yi_conf.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 
+yi-service.o: yi-service.c
+	$(CC) $(CFLAGS) -c -o $@ $<
+
 yi-watchdog.o: yi-watchdog.c
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-install: yi-conf yi-watchdog yi-cgi
+install: yi-conf yi-watchdog yi-cgi yi-service
 	mkdir -p ./_install/bin
-	cp yi-conf yi-watchdog ./_install/bin/
+	cp yi-conf yi-watchdog yi-service ./_install/bin/
 	mkdir -p ./_install/www/cgi-bin
 	cp yi-cgi ./_install/www/cgi-bin/get_configs.sh
 	cp yi-cgi ./_install/www/cgi-bin/links.sh
@@ -40,4 +47,4 @@ install: yi-conf yi-watchdog yi-cgi
 	cp yi-cgi ./_install/www/cgi-bin/snapshot.sh
 
 clean:
-	rm -f yi-conf yi-cgi yi-watchdog yi-conf.o yi_conf.o yi-cgi.o yi-watchdog.o
+	rm -f yi-conf yi-cgi yi-watchdog yi-service yi-conf.o yi_conf.o yi-cgi.o yi-watchdog.o yi-service.o
