@@ -9,18 +9,15 @@ PATH=$PATH:$YI_HACK_PREFIX/bin:$YI_HACK_PREFIX/usr/bin
 LD_LIBRARY_PATH=$YI_HACK_PREFIX/lib:$LD_LIBRARY_PATH
 
 get_config() {
-    key=^$1
-    grep -w $key $YI_HACK_PREFIX/$CONF_FILE | cut -d "=" -f2-
+    $YI_HACK_PREFIX/bin/yi-conf get "$1" "$YI_HACK_PREFIX/$CONF_FILE"
 }
 
 get_system_config() {
-    key=^$1
-    grep -w $key $YI_HACK_PREFIX/$CONF_SYSTEM_FILE | cut -d "=" -f2-
+    $YI_HACK_PREFIX/bin/yi-conf get "$1" "$YI_HACK_PREFIX/$CONF_SYSTEM_FILE"
 }
 
 get_mqtt_advertise_config() {
-    key=$1
-    grep -w $1 $YI_HACK_PREFIX/$CONF_MQTT_ADVERTISE_FILE | cut -d "=" -f2-
+    $YI_HACK_PREFIX/bin/yi-conf get "$1" "$YI_HACK_PREFIX/$CONF_MQTT_ADVERTISE_FILE"
 }
 
 get_network_addr() {

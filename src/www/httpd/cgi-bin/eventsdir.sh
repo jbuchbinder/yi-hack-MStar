@@ -5,8 +5,7 @@ YI_HACK_PREFIX="/home/yi-hack"
 
 get_config()
 {
-    key=$1
-    grep -w $1 $YI_HACK_PREFIX/$CONF_FILE | cut -d "=" -f2-
+    $YI_HACK_PREFIX/bin/yi-conf get "$1" "$YI_HACK_PREFIX/$CONF_FILE"
 }
 
 printf "Content-type: application/json\r\n\r\n"

@@ -36,7 +36,7 @@ UPRESOLV=/tmp/resolv.conf.upstream
 
 get_config()
 {
-    grep -w "^$1" $CONF_FILE | cut -d "=" -f2
+    /home/yi-hack/bin/yi-conf get "$1" "$CONF_FILE"
 }
 
 log()

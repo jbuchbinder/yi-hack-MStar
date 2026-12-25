@@ -5,8 +5,7 @@ PATH=$PATH:$YI_HACK_PREFIX/bin:$YI_HACK_PREFIX/usr/bin
 CONF_MQTT_ADVERTISE_FILE="etc/mqtt_advertise.conf"
 
 get_mqtt_advertise_config() {
-    key=$1
-    grep -w $1 $YI_HACK_PREFIX/$CONF_MQTT_ADVERTISE_FILE | cut -d "=" -f2-
+    $YI_HACK_PREFIX/bin/yi-conf get "$1" "$YI_HACK_PREFIX/$CONF_MQTT_ADVERTISE_FILE"
 }
 
 $YI_HACK_PREFIX/script/mqtt_advertise/check_conf.sh

@@ -12,14 +12,12 @@ MODEL_SUFFIX=$(cat /home/yi-hack/model_suffix)
 
 get_camera_config()
 {
-    key=$1
-    grep -w $1 $YI_HACK_PREFIX/$CAMERA_CONF_FILE | cut -d "=" -f2-
+    $YI_HACK_PREFIX/bin/yi-conf get "$1" "$YI_HACK_PREFIX/$CAMERA_CONF_FILE"
 }
 
 get_config()
 {
-    key=$1
-    grep -w $1 $YI_HACK_PREFIX/$CONF_FILE | cut -d "=" -f2-
+    $YI_HACK_PREFIX/bin/yi-conf get "$1" "$YI_HACK_PREFIX/$CONF_FILE"
 }
 
 start_buffer()
