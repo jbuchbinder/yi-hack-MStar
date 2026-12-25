@@ -28,6 +28,7 @@
  */
 
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
 #include <strings.h>
 #include <fcntl.h>
@@ -1316,8 +1317,898 @@ static int parse_port(const char *s)
     return (int)v;
 }
 
+
+/* ------------------------------------------------- supervisor (-S / -H) */
+
+/*
+ * The state machine previously implemented in script/yi-tls-bridge.sh:
+ * enabled/disabled check, lock + failed marker, per-camera key generation,
+ * CA bundle install/remove, resolv.conf snapshot/restore, bridge child
+ * supervision with 3-strike backoff and host-change restart.
+ * -R root prefixes every hardcoded path (used by host tests).
+ */
+
+static char g_sup_root[512] = "";
+
+static void copy_str(char *dst, size_t n, const char *src);
+static const char *memmem_c(const char *hay, size_t hlen, const char *needle);
+
+static void sup_path(char *out, size_t n, const char *abs)
+{
+    size_t l = strlen(g_sup_root);
+    if (l >= n) {
+        l = n - 1;
+    }
+    memcpy(out, g_sup_root, l);
+    out[l] = '\0';
+    size_t al = strlen(abs);
+    if (l + al >= n) {
+        al = n - l - 1;
+    }
+    memcpy(out + l, abs, al);
+    out[l + al] = '\0';
+}
+
+static int path_exists(const char *p)
+{
+    struct stat st;
+    return stat(p, &st) == 0;
+}
+
+static int path_nonempty(const char *p)
+{
+    struct stat st;
+    return stat(p, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0;
+}
+
+static int path_isdir(const char *p)
+{
+    struct stat st;
+    return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static char *sup_read_file(const char *path, size_t *len)
+{
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        return NULL;
+    }
+    size_t cap = 8192, n = 0;
+    char *buf = malloc(cap + 1);
+    if (buf == NULL) {
+        close(fd);
+        return NULL;
+    }
+    for (;;) {
+        if (n == cap) {
+            if (cap >= (4u * 1024u * 1024u)) {
+                free(buf);
+                close(fd);
+                return NULL;
+            }
+            cap *= 2;
+            char *nb = realloc(buf, cap + 1);
+            if (nb == NULL) {
+                free(buf);
+                close(fd);
+                return NULL;
+            }
+            buf = nb;
+        }
+        ssize_t r = read(fd, buf + n, cap - n);
+        if (r < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            free(buf);
+            close(fd);
+            return NULL;
+        }
+        if (r == 0) {
+            break;
+        }
+        n += (size_t)r;
+    }
+    close(fd);
+    buf[n] = '\0';
+    if (len != NULL) {
+        *len = n;
+    }
+    return buf;
+}
+
+static int sup_write_file(const char *path, const char *data, size_t len, mode_t mode)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
+    if (fd < 0) {
+        return -1;
+    }
+    size_t off = 0;
+    while (off < len) {
+        ssize_t w = write(fd, data + off, len - off);
+        if (w <= 0) {
+            if (w < 0 && errno == EINTR) {
+                continue;
+            }
+            close(fd);
+            return -1;
+        }
+        off += (size_t)w;
+    }
+    if (close(fd) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+static int sup_read_first_line(const char *path, char *out, size_t n)
+{
+    FILE *f = fopen(path, "r");
+    if (f == NULL) {
+        out[0] = '\0';
+        return -1;
+    }
+    if (fgets(out, (int)n, f) == NULL) {
+        out[0] = '\0';
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+    out[strcspn(out, "\r\n")] = '\0';
+    return 0;
+}
+
+static int sup_copy_file(const char *src, const char *dst, mode_t mode)
+{
+    size_t len = 0;
+    char *buf = sup_read_file(src, &len);
+    if (buf == NULL) {
+        return -1;
+    }
+    int rc = sup_write_file(dst, buf, len, mode);
+    free(buf);
+    return rc;
+}
+
+static void sup_rm_rf(const char *path)
+{
+    struct stat st;
+    if (lstat(path, &st) != 0) {
+        return;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        unlink(path);
+        return;
+    }
+    DIR *d = opendir(path);
+    if (d != NULL) {
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL) {
+            if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) {
+                continue;
+            }
+            char child[1024];
+            snprintf(child, sizeof(child), "%s/%s", path, e->d_name);
+            sup_rm_rf(child);
+        }
+        closedir(d);
+    }
+    rmdir(path);
+}
+
+static void sup_log(const char *level, const char *event)
+{
+    char lp[1024];
+    sup_path(lp, sizeof(lp), "/tmp/yi-tls-bridge.log");
+    FILE *f = fopen(lp, "a");
+    if (f == NULL) {
+        return;
+    }
+    fprintf(f, "{\"ts\":%ld,\"level\":\"%s\",\"event\":\"%s\",\"detail\":\"supervisor\"}\n",
+            (long)time(NULL), level, event);
+    fclose(f);
+}
+
+/* Same lookup as the shell's builtin get_config over system.conf. */
+static int sup_get_config(const char *key, char *out, size_t n)
+{
+    char cp[1024];
+    sup_path(cp, sizeof(cp), "/home/yi-hack/etc/system.conf");
+    char *buf = sup_read_file(cp, NULL);
+    if (buf == NULL) {
+        return 0;
+    }
+    int found = 0;
+    const char *p = buf;
+    size_t klen = strlen(key);
+    while (*p != '\0') {
+        const char *nl = strchr(p, '\n');
+        size_t llen = nl != NULL ? (size_t)(nl - p) : strlen(p);
+        if (llen > klen && strncmp(p, key, klen) == 0 && p[klen] == '=') {
+            size_t vlen = llen - klen - 1;
+            const char *v = p + klen + 1;
+            while (vlen > 0 && v[vlen - 1] == '\r') {
+                vlen--;
+            }
+            if (vlen >= n) {
+                vlen = n - 1;
+            }
+            memcpy(out, v, vlen);
+            out[vlen] = '\0';
+            found = 1;
+            break;
+        }
+        if (nl == NULL) {
+            break;
+        }
+        p = nl + 1;
+    }
+    free(buf);
+    return found;
+}
+
+static int sup_config_is(const char *key, const char *value)
+{
+    char buf[256];
+    return sup_get_config(key, buf, sizeof(buf)) && strcmp(buf, value) == 0;
+}
+
+/* Same host shape rule as the shell case: api[.sub].xiaoyi.com[.tw] */
+static int sup_valid_host(const char *h)
+{
+    static const char *exact[] = { "api.xiaoyi.com", "api.xiaoyi.com.tw", NULL };
+    for (int i = 0; exact[i] != NULL; i++) {
+        if (strcmp(h, exact[i]) == 0) {
+            return 1;
+        }
+    }
+    if (strncmp(h, "api.", 4) != 0) {
+        return 0;
+    }
+    const char *rest = h + 4;
+    const char *suffix = NULL;
+    size_t slen = 0;
+    size_t rlen = strlen(rest);
+    static const char *sfx[] = { ".xiaoyi.com.tw", ".xiaoyi.com", NULL };
+    for (int i = 0; sfx[i] != NULL; i++) {
+        size_t l = strlen(sfx[i]);
+        if (rlen > l && strcmp(rest + rlen - l, sfx[i]) == 0) {
+            suffix = sfx[i];
+            slen = l;
+            break;
+        }
+    }
+    if (suffix == NULL) {
+        return 0;
+    }
+    size_t sublen = rlen - slen;
+    if (sublen == 0) {
+        return 0;
+    }
+    for (size_t i = 0; i < sublen; i++) {
+        char c = rest[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int sup_enabled(void)
+{
+    char bin[1024];
+    sup_path(bin, sizeof(bin), "/home/yi-hack/bin/yi-tls-bridge");
+    return sup_config_is("TLS_BRIDGE", "yes") &&
+           !sup_config_is("DISABLE_CLOUD", "yes") &&
+           !sup_config_is("PROXYCHAINSNG", "yes") &&
+           access(bin, X_OK) == 0;
+}
+
+static void sup_remove_ca(void)
+{
+    static const char *bundles[] = { "/home/app/ca/gd_bundle-g2-g1.crt",
+                                     "/home/app/ca/ca.crt", NULL };
+    for (int i = 0; bundles[i] != NULL; i++) {
+        char f[1024], orig[1024];
+        sup_path(f, sizeof(f), bundles[i]);
+        snprintf(orig, sizeof(orig), "%s.orig", f);
+        if (path_exists(orig)) {
+            sup_copy_file(orig, f, 0644);
+            unlink(orig);
+        }
+    }
+}
+
+static int sup_file_contains(const char *path, const char *needle)
+{
+    if (needle[0] == '\0') {
+        return path_exists(path);
+    }
+    char *buf = sup_read_file(path, NULL);
+    if (buf == NULL) {
+        return 0;
+    }
+    int found = strstr(buf, needle) != NULL;
+    free(buf);
+    return found;
+}
+
+static void sup_install_ca(void)
+{
+    static const char *bundles[] = { "/home/app/ca/gd_bundle-g2-g1.crt",
+                                     "/home/app/ca/ca.crt", NULL };
+    char kd[1024], ca[1024], marker[256];
+    sup_path(kd, sizeof(kd), "/home/yi-hack/etc/yi-tls-bridge");
+    snprintf(ca, sizeof(ca), "%s/local-ca.crt", kd);
+    char *cabuf = sup_read_file(ca, NULL);
+    if (cabuf == NULL) {
+        return;
+    }
+    /* sed -n 2p: second line of the CA PEM (the base64 marker). */
+    marker[0] = '\0';
+    const char *first = strchr(cabuf, '\n');
+    if (first != NULL) {
+        const char *l2 = first + 1;
+        const char *e = strchr(l2, '\n');
+        size_t l = e != NULL ? (size_t)(e - l2) : strlen(l2);
+        if (l >= sizeof(marker)) {
+            l = sizeof(marker) - 1;
+        }
+        memcpy(marker, l2, l);
+        marker[l] = '\0';
+        marker[strcspn(marker, "\r")] = '\0';
+    }
+    for (int i = 0; bundles[i] != NULL; i++) {
+        char f[1024], orig[1024], nw[1024];
+        sup_path(f, sizeof(f), bundles[i]);
+        if (!path_exists(f)) {
+            continue;
+        }
+        if (sup_file_contains(f, marker)) {
+            continue;
+        }
+        snprintf(orig, sizeof(orig), "%s.orig", f);
+        if (!path_exists(orig)) {
+            sup_copy_file(f, orig, 0644);
+        }
+        snprintf(nw, sizeof(nw), "%s.new", f);
+        size_t olen = 0, clen = 0;
+        char *obuf = sup_read_file(orig, &olen);
+        char *cbuf = sup_read_file(ca, &clen);
+        if (obuf != NULL && cbuf != NULL) {
+            size_t total = olen + 1 + clen;
+            char *nb = malloc(total);
+            if (nb != NULL) {
+                memcpy(nb, obuf, olen);
+                nb[olen] = '\n';
+                memcpy(nb + olen + 1, cbuf, clen);
+                sup_write_file(nw, nb, total, 0644);
+                rename(nw, f);
+                free(nb);
+            }
+        }
+        free(obuf);
+        free(cbuf);
+    }
+    free(cabuf);
+    sync();
+}
+
+static int sup_ensure_keys(const char *host)
+{
+    char kd[1024], key[1024], crt[1024], ca[1024], hostf[1024], bin[1024], lpath[1024];
+    sup_path(kd, sizeof(kd), "/home/yi-hack/etc/yi-tls-bridge");
+    snprintf(key, sizeof(key), "%s/server.key", kd);
+    snprintf(crt, sizeof(crt), "%s/server.crt", kd);
+    snprintf(ca, sizeof(ca), "%s/local-ca.crt", kd);
+    snprintf(hostf, sizeof(hostf), "%s/host", kd);
+    sup_path(bin, sizeof(bin), "/home/yi-hack/bin/yi-tls-bridge");
+    sup_path(lpath, sizeof(lpath), "/tmp/yi-tls-bridge.log");
+
+    char cur[256];
+    sup_read_first_line(hostf, cur, sizeof(cur));
+    if (path_nonempty(key) && path_nonempty(crt) && path_nonempty(ca) &&
+        strcmp(cur, host) == 0) {
+        return 0;
+    }
+    sup_log("info", "generating_keys");
+    sup_rm_rf(kd);
+    if (mkdir(kd, 0700) != 0) {
+        return -1;
+    }
+    chmod(kd, 0700);
+    pid_t pid = fork();
+    if (pid == 0) {
+        int lf = open(lpath, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (lf >= 0) {
+            dup2(lf, STDOUT_FILENO);
+            dup2(lf, STDERR_FILENO);
+            if (lf > 2) {
+                close(lf);
+            }
+        }
+        char *argv[6];
+        argv[0] = bin;
+        argv[1] = "-G";
+        argv[2] = kd;
+        argv[3] = "-u";
+        argv[4] = (char *)host;
+        argv[5] = NULL;
+        execv(bin, argv);
+        _exit(127);
+    }
+    int failed = 1;
+    if (pid > 0) {
+        int status;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) { }
+        failed = !(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+    if (failed) {
+        sup_rm_rf(kd);
+        return -1;
+    }
+    char hbuf[300];
+    int hl = snprintf(hbuf, sizeof(hbuf), "%s\n", host);
+    if (hl < 0 || hl >= (int)sizeof(hbuf)) {
+        return -1;
+    }
+    sup_write_file(hostf, hbuf, (size_t)hl, 0644);
+    sync();
+    return 0;
+}
+
+static void sup_snapshot_upstream(void)
+{
+    char rp[1024], up[1024], tmp[1024];
+    sup_path(rp, sizeof(rp), "/tmp/resolv.conf");
+    sup_path(up, sizeof(up), "/tmp/resolv.conf.upstream");
+    snprintf(tmp, sizeof(tmp), "%s.new", up);
+    char *buf = sup_read_file(rp, NULL);
+    size_t outlen = 0;
+    char *out = NULL;
+    if (buf != NULL) {
+        const char *p = buf;
+        while (*p != '\0') {
+            const char *nl = strchr(p, '\n');
+            size_t llen = nl != NULL ? (size_t)(nl - p) : strlen(p);
+            if (llen >= 10 && strncmp(p, "nameserver", 10) == 0) {
+                if (memmem_c(p, llen, "127.0.0.1") == NULL) {
+                    char *nb = realloc(out, outlen + llen + 1);
+                    if (nb != NULL) {
+                        out = nb;
+                        memcpy(out + outlen, p, llen);
+                        outlen += llen;
+                        out[outlen++] = '\n';
+                    }
+                }
+            }
+            if (nl == NULL) {
+                break;
+            }
+            p = nl + 1;
+        }
+    }
+    free(buf);
+    if (out != NULL && outlen > 0) {
+        sup_write_file(tmp, out, outlen, 0644);
+        rename(tmp, up);
+    } else {
+        unlink(tmp);
+    }
+    free(out);
+}
+
+static int sup_resolv_is_bridge(void)
+{
+    char rp[1024], line[256];
+    sup_path(rp, sizeof(rp), "/tmp/resolv.conf");
+    if (sup_read_first_line(rp, line, sizeof(line)) != 0) {
+        return 0;
+    }
+    return strcmp(line, "nameserver 127.0.0.1") == 0;
+}
+
+static void sup_point_dns_to_bridge(void)
+{
+    if (sup_resolv_is_bridge()) {
+        return;
+    }
+    char rp[1024], up[1024], tmp[1024];
+    sup_path(rp, sizeof(rp), "/tmp/resolv.conf");
+    sup_path(up, sizeof(up), "/tmp/resolv.conf.upstream");
+    sup_snapshot_upstream();
+    if (!path_nonempty(up)) {
+        return;
+    }
+    snprintf(tmp, sizeof(tmp), "%s.new", rp);
+    static const char content[] = "nameserver 127.0.0.1\n";
+    if (sup_write_file(tmp, content, sizeof(content) - 1, 0644) == 0) {
+        rename(tmp, rp);
+    }
+}
+
+static void sup_restore_dns(void)
+{
+    char rp[1024], up[1024], tmp[1024];
+    sup_path(rp, sizeof(rp), "/tmp/resolv.conf");
+    sup_path(up, sizeof(up), "/tmp/resolv.conf.upstream");
+    if (path_nonempty(up)) {
+        snprintf(tmp, sizeof(tmp), "%s.new", rp);
+        if (sup_copy_file(up, tmp, 0644) == 0) {
+            rename(tmp, rp);
+        }
+    }
+}
+
+/* Replace memmem (not in the old glibc): substring search with length. */
+static const char *memmem_c(const char *hay, size_t hlen, const char *needle)
+{
+    size_t nlen = strlen(needle);
+    if (nlen == 0) {
+        return hay;
+    }
+    if (hlen < nlen) {
+        return NULL;
+    }
+    for (size_t i = 0; i + nlen <= hlen; i++) {
+        if (memcmp(hay + i, needle, nlen) == 0) {
+            return hay + i;
+        }
+    }
+    return NULL;
+}
+
+static int sup_route_exists(uint32_t addr)
+{
+    FILE *f = fopen("/proc/net/route", "r");
+    if (f == NULL) {
+        return 0;
+    }
+    char line[512];
+    int exists = 0;
+    if (fgets(line, sizeof(line), f) != NULL) { /* header */ }
+    while (fgets(line, sizeof(line), f) != NULL) {
+        char iface[64], dest[64];
+        if (sscanf(line, "%63s %63s", iface, dest) != 2) {
+            continue;
+        }
+        uint32_t d = (uint32_t)strtoul(dest, NULL, 16);
+        if (d == addr) {
+            exists = 1;
+            break;
+        }
+    }
+    fclose(f);
+    return exists;
+}
+
+static void sup_block_ips(void)
+{
+    char bp[1024];
+    sup_path(bp, sizeof(bp), "/home/yi-hack/share/yi-tls-bridge/blocked-ips");
+    char *buf = sup_read_file(bp, NULL);
+    if (buf == NULL) {
+        return;
+    }
+    const char *p = buf;
+    while (*p != '\0') {
+        const char *nl = strchr(p, '\n');
+        size_t llen = nl != NULL ? (size_t)(nl - p) : strlen(p);
+        char ip[64];
+        if (llen > 0 && llen < sizeof(ip)) {
+            memcpy(ip, p, llen);
+            ip[llen] = '\0';
+            struct in_addr a;
+            if (inet_pton(AF_INET, ip, &a) == 1) {
+                if (!sup_route_exists(a.s_addr)) {
+                    pid_t pid = fork();
+                    if (pid == 0) {
+                        int dn = open("/dev/null", O_WRONLY);
+                        if (dn >= 0) {
+                            dup2(dn, STDOUT_FILENO);
+                            dup2(dn, STDERR_FILENO);
+                            if (dn > 2) {
+                                close(dn);
+                            }
+                        }
+                        char *argv[6];
+                        argv[0] = "route";
+                        argv[1] = "add";
+                        argv[2] = "-host";
+                        argv[3] = ip;
+                        argv[4] = "reject";
+                        argv[5] = NULL;
+                        execvp("route", argv);
+                        _exit(127);
+                    }
+                    int bad = 1;
+                    if (pid > 0) {
+                        int status;
+                        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) { }
+                        bad = !(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+                    }
+                    if (bad) {
+                        char ev[128];
+                        snprintf(ev, sizeof(ev), "route_block_failed_%s", ip);
+                        sup_log("warn", ev);
+                    }
+                }
+            }
+        }
+        if (nl == NULL) {
+            break;
+        }
+        p = nl + 1;
+    }
+    free(buf);
+}
+
+static void sup_trim_log(void)
+{
+    char lp[1024], tmp[1024];
+    sup_path(lp, sizeof(lp), "/tmp/yi-tls-bridge.log");
+    struct stat st;
+    if (stat(lp, &st) != 0 || st.st_size <= 32768) {
+        return;
+    }
+    int fd = open(lp, O_RDONLY);
+    if (fd < 0) {
+        return;
+    }
+    off_t off = st.st_size - 16384;
+    char *buf = malloc(16384);
+    if (buf == NULL) {
+        close(fd);
+        return;
+    }
+    if (lseek(fd, off, SEEK_SET) == off) {
+        ssize_t r = read(fd, buf, 16384);
+        if (r > 0) {
+            snprintf(tmp, sizeof(tmp), "%s.tmp", lp);
+            if (sup_write_file(tmp, buf, (size_t)r, 0644) == 0) {
+                rename(tmp, lp);
+            }
+        }
+    }
+    free(buf);
+    close(fd);
+}
+
+static void sup_current_host(char *out, size_t n)
+{
+    char hp[1024], hp2[1024];
+    out[0] = '\0';
+    sup_path(hp, sizeof(hp), "/tmp/yi-tls-bridge.host");
+    sup_read_first_line(hp, out, n);
+    if (out[0] == '\0') {
+        sup_path(hp2, sizeof(hp2), "/home/yi-hack/etc/yi-tls-bridge/host");
+        sup_read_first_line(hp2, out, n);
+    }
+    if (!sup_valid_host(out)) {
+        out[0] = '\0';
+    }
+}
+
+static void sup_sleep_ms(int ms)
+{
+    struct timespec ts;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+    while (nanosleep(&ts, &ts) != 0 && errno == EINTR) { }
+}
+
+static void sup_supervise(void)
+{
+    int fails = 0;
+    long trim_every = 0;
+    sup_block_ips();
+    for (;;) {
+        if (trim_every % 1000 == 0) {
+            sup_trim_log();
+        }
+        trim_every++;
+
+        char host[256];
+        sup_current_host(host, sizeof(host));
+        if (host[0] == '\0') {
+            sup_sleep_ms(5000);
+            continue;
+        }
+        if (sup_ensure_keys(host) != 0) {
+            sup_log("error", "genkeys_failed");
+            sup_sleep_ms(60000);
+            continue;
+        }
+        sup_install_ca();
+        sup_snapshot_upstream();
+        char up[1024];
+        sup_path(up, sizeof(up), "/tmp/resolv.conf.upstream");
+        if (!path_nonempty(up)) {
+            sup_log("warn", "no_upstream_dns");
+            sup_sleep_ms(10000);
+            continue;
+        }
+
+        char roots[1024], roots_share[1024], sd[1024];
+        sup_path(roots_share, sizeof(roots_share),
+                 "/home/yi-hack/share/yi-tls-bridge/yi-api-roots.pem");
+        sup_path(sd, sizeof(sd), "/tmp/sd/yi-hack/yi-api-roots.pem");
+        if (path_nonempty(sd)) {
+            copy_str(roots, sizeof(roots), sd);
+        } else {
+            copy_str(roots, sizeof(roots), roots_share);
+        }
+
+        char kd[1024], crt[1024], key[1024], bin[1024], lpath[1024], bl[1024];
+        sup_path(kd, sizeof(kd), "/home/yi-hack/etc/yi-tls-bridge");
+        snprintf(crt, sizeof(crt), "%s/server.crt", kd);
+        snprintf(key, sizeof(key), "%s/server.key", kd);
+        sup_path(bin, sizeof(bin), "/home/yi-hack/bin/yi-tls-bridge");
+        sup_path(lpath, sizeof(lpath), "/tmp/yi-tls-bridge.log");
+        sup_path(bl, sizeof(bl), "/home/yi-hack/share/yi-tls-bridge/blocklist");
+
+        time_t started = time(NULL);
+        pid_t bpid = fork();
+        if (bpid == 0) {
+            int lf = open(lpath, O_WRONLY | O_CREAT | O_APPEND, 0644);
+            if (lf >= 0) {
+                dup2(lf, STDOUT_FILENO);
+                dup2(lf, STDERR_FILENO);
+                if (lf > 2) {
+                    close(lf);
+                }
+            }
+            char *argv[16];
+            int n = 0;
+            argv[n++] = bin;
+            argv[n++] = "-c"; argv[n++] = crt;
+            argv[n++] = "-k"; argv[n++] = key;
+            argv[n++] = "-a"; argv[n++] = roots;
+            argv[n++] = "-u"; argv[n++] = host;
+            argv[n++] = "-r"; argv[n++] = up;
+            argv[n] = "-d"; n++;
+            argv[n] = NULL;
+            /* Append -b blocklist (fixed slots were pre-counted above). */
+            if (path_exists(bl)) {
+                argv[n++] = "-b";
+                argv[n++] = bl;
+                argv[n] = NULL;
+            }
+            execv(bin, argv);
+            _exit(127);
+        }
+        sup_sleep_ms(2000);
+        for (;;) {
+            int status;
+            pid_t w = waitpid(bpid, &status, WNOHANG);
+            if (w == bpid || (w < 0 && errno == ECHILD)) {
+                break;
+            }
+            sup_point_dns_to_bridge();
+            char cur[256];
+            sup_current_host(cur, sizeof(cur));
+            if (strcmp(cur, host) != 0) {
+                sup_log("info", "api_host_changed");
+                kill(bpid, SIGTERM);
+                while (waitpid(bpid, &status, 0) < 0 && errno == EINTR) { }
+                break;
+            }
+            sup_sleep_ms(3000);
+        }
+        sup_restore_dns();
+        if ((long)(time(NULL) - started) < 30) {
+            fails++;
+        } else {
+            fails = 0;
+        }
+        if (fails >= 3) {
+            sup_log("fatal", "giving_up_dns_restored");
+            char fp[1024], lkp[1024];
+            sup_path(fp, sizeof(fp), "/tmp/yi-tls-bridge.failed");
+            sup_path(lkp, sizeof(lkp), "/tmp/yi-tls-bridge.lock");
+            sup_write_file(fp, "", 0, 0644);
+            rmdir(lkp);
+            exit(1);
+        }
+        sup_sleep_ms(5000);
+    }
+}
+
+static int sup_start(void)
+{
+    if (!sup_enabled()) {
+        sup_remove_ca();
+        return 0;
+    }
+    char fp[1024], lkp[1024];
+    sup_path(fp, sizeof(fp), "/tmp/yi-tls-bridge.failed");
+    sup_path(lkp, sizeof(lkp), "/tmp/yi-tls-bridge.lock");
+    if (path_exists(fp)) {
+        return 0;
+    }
+    if (path_isdir(lkp)) {
+        return 0;
+    }
+    if (mkdir(lkp, 0777) != 0) {
+        return 0;
+    }
+    pid_t pid = fork();
+    if (pid == 0) {
+        setsid();
+        int dn = open("/dev/null", O_RDWR);
+        if (dn >= 0) {
+            dup2(dn, STDIN_FILENO);
+            dup2(dn, STDOUT_FILENO);
+            dup2(dn, STDERR_FILENO);
+            if (dn > 2) {
+                close(dn);
+            }
+        }
+        signal(SIGPIPE, SIG_IGN);
+        sup_supervise();
+        _exit(1);
+    }
+    return 0;
+}
+
+static void copy_str(char *dst, size_t n, const char *src)
+{
+    size_t l = strlen(src);
+    if (l >= n) {
+        l = n - 1;
+    }
+    memcpy(dst, src, l);
+    dst[l] = '\0';
+}
+
+static int sup_hint(int argc, char **argv, int start)
+{
+    for (int i = start; i + 1 < argc; i++) {
+        if (strcmp(argv[i], "-url") == 0) {
+            const char *u = argv[i + 1];
+            if (strncmp(u, "https://", 8) == 0) {
+                u += 8;
+            }
+            char h[256];
+            copy_str(h, sizeof(h), u);
+            char *cut = strpbrk(h, "/:");
+            if (cut != NULL) {
+                *cut = '\0';
+            }
+            char cur[256];
+            cur[0] = '\0';
+            char hp[1024];
+            sup_path(hp, sizeof(hp), "/tmp/yi-tls-bridge.host");
+            sup_read_first_line(hp, cur, sizeof(cur));
+            if (sup_valid_host(h) && strcmp(cur, h) != 0) {
+                char line[300];
+                int hl = snprintf(line, sizeof(line), "%s\n", h);
+                if (hl > 0 && hl < (int)sizeof(line)) {
+                    sup_write_file(hp, line, (size_t)hl, 0644);
+                }
+            }
+            break;
+        }
+    }
+    return sup_start();
+}
+
 int main(int argc, char **argv)
 {
+    /* Supervisor modes are dispatched before getopt: -H forwards cloudAPI args. */
+    if (argc >= 2) {
+        int idx = 1;
+        if (argc >= 4 && strcmp(argv[1], "-R") == 0) {
+            copy_str(g_sup_root, sizeof(g_sup_root), argv[2]);
+            idx = 3;
+        }
+        if (idx < argc && strcmp(argv[idx], "-S") == 0) {
+            return sup_start();
+        }
+        if (idx < argc && strcmp(argv[idx], "-H") == 0) {
+            return sup_hint(argc, argv, idx + 1);
+        }
+    }
     struct config cfg = {
         .listen_addr = "127.0.0.1", .listen_port = 443, .upstream_port = 443,
         .resolv_file = "/etc/resolv.conf", .max_children = 8,
