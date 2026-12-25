@@ -34,3 +34,7 @@ src/h264grabber/h264grabber/h264grabber
 src/h264grabber/h264grabber/h264grabber2
 src/ipc_cmd/ipc_cmd/ipc_cmd
 src/snapshot/snapshot/imggrabber
+src/yi-tools/yi-conf
+src/yi-tools/yi-watchdog
+src/yi-tools/yi-cgi
+src/yi-tools/_install

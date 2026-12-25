@@ -1,0 +1,11 @@
+#!/bin/bash
+set -e
+SCRIPT_DIR=$(cd `dirname $0` && pwd)
+cd $SCRIPT_DIR
+export CROSSPATH=/opt/yi/arm-linux-gnueabihf-4.8.3-201404/bin
+[ -x "${CROSSPATH}/arm-linux-gnueabihf-gcc" ] || CROSSPATH=/opt/arm-linux-gnueabihf-4.8.3-201404/bin
+export PATH=${PATH}:${CROSSPATH}
+export CROSSPREFIX=arm-linux-gnueabihf-
+export CC=${CROSSPREFIX}gcc
+export STRIP=${CROSSPREFIX}strip
+make -j $(nproc) || exit 1

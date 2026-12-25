@@ -1,0 +1,6 @@
+#!/bin/bash
+set -e
+SCRIPT_DIR=$(cd `dirname $0` && pwd)
+cd $SCRIPT_DIR
+rm -rf ./_install
+mkdir -p ./_install/bin ./_install/www/cgi-bin
