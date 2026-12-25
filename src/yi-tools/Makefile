@@ -36,6 +36,8 @@ install: yi-conf yi-watchdog yi-cgi
 	cp yi-cgi ./_install/www/cgi-bin/get_configs.sh
 	cp yi-cgi ./_install/www/cgi-bin/links.sh
 	cp yi-cgi ./_install/www/cgi-bin/service.sh
+	cp yi-cgi ./_install/www/cgi-bin/camera_settings.sh
+	cp yi-cgi ./_install/www/cgi-bin/snapshot.sh
 
 clean:
 	rm -f yi-conf yi-cgi yi-watchdog yi-conf.o yi_conf.o yi-cgi.o yi-watchdog.o

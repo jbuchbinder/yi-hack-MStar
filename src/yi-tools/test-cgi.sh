@@ -27,11 +27,21 @@ EOF
 printf '#!/bin/sh\nexit 1\n' > "$T/bin/ifconfig"
 chmod +x "$T/bin/ifconfig"
 cp "$R/src/www/httpd/cgi-bin/validate.sh" "$T/www/cgi-bin/"
-for s in get_configs links service; do
+for s in get_configs links service camera_settings snapshot; do
     sed "s|/home/yi-hack|$T|g" "$R/src/www/httpd/cgi-bin/$s.sh" > "$T/www/cgi-bin/$s.sh"
     chmod +x "$T/www/cgi-bin/$s.sh"
     cp "$T/yi-cgi" "$T/$s.sh"
 done
+cat > "$T/bin/ipc_cmd" <<EOF
+#!/bin/sh
+echo "\$@" >> "$T/ipc.log"
+EOF
+cat > "$T/bin/imggrabber" <<'EOF'
+#!/bin/sh
+echo "IMGG:$*"
+EOF
+chmod +x "$T/bin/ipc_cmd" "$T/bin/imggrabber"
+printf 'y203c\n' > "$T/model_suffix"
 cat > "$T/script/service.sh" <<EOF
 #!/bin/sh
 echo "\$@" >> "$T/svc.log"
@@ -127,6 +137,81 @@ else
     echo "FAIL: service proc started"
     cat "$T/proc.out"
     fail=1
+fi
+
+
+# ---- camera_settings.sh ----
+cam_case() { # label query
+    label=$1; query=$2
+    : > "$T/ipc.log"
+    PATH="$T/bin:$PATH" QUERY_STRING="$query" YI_HACK_PREFIX="$T" \
+        bash "$T/www/cgi-bin/camera_settings.sh" > "$T/shell.out" 2>/dev/null || true
+    cp "$T/ipc.log" "$T/shell.args"
+    : > "$T/ipc.log"
+    PATH="$T/bin:$PATH" QUERY_STRING="$query" YI_HACK_PREFIX="$T" \
+        "$T/camera_settings.sh" > "$T/c.out" 2>/dev/null || true
+    cp "$T/ipc.log" "$T/c.args"
+    check "camera_settings [$label]" "$T/shell.out" "$T/c.out"
+    check "camera_settings args [$label]" "$T/shell.args" "$T/c.args"
+}
+cam_case switch-off 'switch_on=no'
+cam_case switch-on 'switch_on=yes'
+cam_case sensitivity 'sensitivity=high'
+cam_case sensitivity-bad 'sensitivity=bogus'
+cam_case duplicate 'led=no&led=yes'
+cam_case cruise-presets 'cruise=presets'
+cam_case sound-sens 'sound_sensitivity=80'
+cam_case sound-sens-bad 'sound_sensitivity=99'
+cam_case unknown 'unknown=foo'
+cam_case bad-char 'led=no;ir=no'
+cam_case multi 'led=no&ir=no&rotate=yes'
+
+# ---- snapshot.sh ----
+img_case() { # label query
+    label=$1; query=$2
+    PATH="$T/bin:$PATH" QUERY_STRING="$query" YI_HACK_PREFIX="$T" \
+        bash "$T/www/cgi-bin/snapshot.sh" > "$T/shell.out" 2>/dev/null || true
+    PATH="$T/bin:$PATH" QUERY_STRING="$query" YI_HACK_PREFIX="$T" \
+        "$T/snapshot.sh" > "$T/c.out" 2>/dev/null || true
+    check "snapshot [$label]" "$T/shell.out" "$T/c.out"
+}
+img_case default ''
+img_case low-wm 'res=low&watermark=yes'
+img_case base64 'res=high&base64=yes'
+img_case bad-res 'res=medium&watermark=maybe&base64=no'
+img_case bad-query 'res=low&a=b;c'
+
+# Redirect path needs /tmp/sd/record; create it only if missing and clean up.
+SD_CREATED=0
+if [ ! -d /tmp/sd/record ]; then
+    if mkdir -p /tmp/sd/record 2>/dev/null; then SD_CREATED=1; fi
+fi
+if [ -d /tmp/sd/record ]; then
+    for spec in "file=cap.jpg" "file=cap2.jpg&base64=yes" "file=.hidden"; do
+        label="redirect $spec"
+        rm -f /tmp/sd/record/cap.jpg /tmp/sd/record/cap2.jpg
+        PATH="$T/bin:$PATH" QUERY_STRING="$spec" YI_HACK_PREFIX="$T" \
+            bash "$T/www/cgi-bin/snapshot.sh" > "$T/shell.out" 2>/dev/null || true
+        [ -f /tmp/sd/record/cap.jpg ] && cp /tmp/sd/record/cap.jpg "$T/shell.file"
+        [ -f /tmp/sd/record/cap2.jpg ] && cp /tmp/sd/record/cap2.jpg "$T/shell.file"
+        rm -f /tmp/sd/record/cap.jpg /tmp/sd/record/cap2.jpg
+        PATH="$T/bin:$PATH" QUERY_STRING="$spec" YI_HACK_PREFIX="$T" \
+            "$T/snapshot.sh" > "$T/c.out" 2>/dev/null || true
+        [ -f /tmp/sd/record/cap.jpg ] && cp /tmp/sd/record/cap.jpg "$T/c.file"
+        [ -f /tmp/sd/record/cap2.jpg ] && cp /tmp/sd/record/cap2.jpg "$T/c.file"
+        check "snapshot [$label]" "$T/shell.out" "$T/c.out"
+        if [ -f "$T/shell.file" ] || [ -f "$T/c.file" ]; then
+            check "snapshot file [$label]" "$T/shell.file" "$T/c.file"
+        fi
+        rm -f "$T/shell.file" "$T/c.file"
+    done
+    rm -f /tmp/sd/record/cap.jpg /tmp/sd/record/cap2.jpg /tmp/sd/record/.hidden
+    if [ "$SD_CREATED" = "1" ]; then
+        rmdir /tmp/sd/record 2>/dev/null || true
+        rmdir /tmp/sd 2>/dev/null || true
+    fi
+else
+    echo "SKIP: snapshot redirect cases (/tmp/sd/record unavailable)"
 fi
 
 [ "$fail" -eq 0 ] || exit 1

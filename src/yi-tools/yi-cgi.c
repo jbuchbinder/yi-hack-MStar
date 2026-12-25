@@ -12,12 +12,14 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <net/if.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -495,6 +497,291 @@ static int cgi_service(void)
     return 0;
 }
 
+
+/* validateString's forbidden character class. */
+static int string_bad(const char *s)
+{
+    static const char bad[] = "'!\"@#$%&^*().,:;";
+    return s != NULL && strpbrk(s, bad) != NULL;
+}
+
+static void json_bool_response(int ok)
+{
+    printf("Content-type: application/json\r\n\r\n{\n");
+    printf("\"error\":\"%s\"\n", ok ? "false" : "true");
+    printf("}");
+}
+
+static void run_ipc_cmd(const char *prefix, const char *a1, const char *a2)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/bin/ipc_cmd", prefix);
+    pid_t pid = fork();
+    if (pid == 0) {
+        char *argv[4];
+        int n = 0;
+        argv[n++] = path;
+        if (a1 != NULL) {
+            argv[n++] = (char *)a1;
+        }
+        if (a2 != NULL) {
+            argv[n++] = (char *)a2;
+        }
+        argv[n] = NULL;
+        execv(path, argv);
+        _exit(127);
+    }
+    if (pid > 0) {
+        int status;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) { }
+    }
+}
+
+static int cgi_camera_settings(void)
+{
+    const char *q = getenv("QUERY_STRING");
+    if (bad_query(q)) {
+        json_bool_response(0);
+        return 0;
+    }
+    if (q == NULL) {
+        q = "";
+    }
+    const char *prefix = prefix_getenv();
+    char conf_last[512] = "CONF_LAST";
+
+    for (int i = 1; i <= 10; i++) {
+        char field[1024], conf[512], val[512];
+        cut_field(q, '&', i, field, sizeof(field));
+        cut_field(field, '=', 1, conf, sizeof(conf));
+        cut_field(field, '=', 2, val, sizeof(val));
+        if (string_bad(conf) || string_bad(val)) {
+            json_bool_response(0);
+            return 0;
+        }
+        if (strcmp(conf, conf_last) == 0) {
+            continue;
+        }
+        copy_str(conf_last, sizeof(conf_last), conf);
+
+        if (strcmp(conf, "switch_on") == 0) {
+            if (strcmp(val, "no") == 0) {
+                run_ipc_cmd(prefix, "-t", "off");
+                sleep(1);
+                run_ipc_cmd(prefix, "-T", NULL);
+            } else {
+                run_ipc_cmd(prefix, "-t", "on");
+            }
+        } else if (strcmp(conf, "save_video_on_motion") == 0) {
+            run_ipc_cmd(prefix, "-v", strcmp(val, "no") == 0 ? "always" : "detect");
+        } else if (strcmp(conf, "sensitivity") == 0) {
+            if (strcmp(val, "low") == 0 || strcmp(val, "medium") == 0 ||
+                strcmp(val, "high") == 0) {
+                run_ipc_cmd(prefix, "-s", val);
+            }
+        } else if (strcmp(conf, "baby_crying_detect") == 0) {
+            run_ipc_cmd(prefix, "-B", strcmp(val, "no") == 0 ? "off" : "on");
+        } else if (strcmp(conf, "sound_detection") == 0) {
+            run_ipc_cmd(prefix, "-b", strcmp(val, "no") == 0 ? "off" : "on");
+        } else if (strcmp(conf, "sound_sensitivity") == 0) {
+            static const char *ok[] = { "30", "35", "40", "45", "50", "60",
+                                        "70", "80", "90", NULL };
+            for (int k = 0; ok[k] != NULL; k++) {
+                if (strcmp(val, ok[k]) == 0) {
+                    run_ipc_cmd(prefix, "-n", val);
+                    break;
+                }
+            }
+        } else if (strcmp(conf, "led") == 0) {
+            run_ipc_cmd(prefix, "-l", strcmp(val, "no") == 0 ? "off" : "on");
+        } else if (strcmp(conf, "ir") == 0) {
+            run_ipc_cmd(prefix, "-i", strcmp(val, "no") == 0 ? "off" : "on");
+        } else if (strcmp(conf, "rotate") == 0) {
+            run_ipc_cmd(prefix, "-r", strcmp(val, "no") == 0 ? "off" : "on");
+        } else if (strcmp(conf, "cruise") == 0) {
+            if (strcmp(val, "no") == 0) {
+                run_ipc_cmd(prefix, "-C", "off");
+            } else if (strcmp(val, "presets") == 0) {
+                run_ipc_cmd(prefix, "-C", "on");
+                usleep(500000);
+                run_ipc_cmd(prefix, "-C", "presets");
+            } else if (strcmp(val, "360") == 0) {
+                run_ipc_cmd(prefix, "-C", "on");
+                usleep(500000);
+                run_ipc_cmd(prefix, "-C", "360");
+            }
+        }
+        usleep(500000);
+    }
+    json_bool_response(1);
+    return 0;
+}
+
+/* validateBaseName: first char not '.', no path/control-ish characters. */
+static int valid_basename(const char *s)
+{
+    if (s[0] == '.') {
+        return 0;
+    }
+    static const char bad[] = "/'!\"@#$%&^*(),:;";
+    return strpbrk(s, bad) == NULL;
+}
+
+static void exec_imggrabber(const char *prefix, const char *model, const char *res,
+                            const char *wm, int in_fd, int out_fd)
+{
+    if (in_fd >= 0 && in_fd != STDIN_FILENO) {
+        dup2(in_fd, STDIN_FILENO);
+    }
+    if (out_fd >= 0 && out_fd != STDOUT_FILENO) {
+        dup2(out_fd, STDOUT_FILENO);
+    }
+    char path[512];
+    snprintf(path, sizeof(path), "%s/bin/imggrabber", prefix);
+    char *argv[8];
+    int n = 0;
+    argv[n++] = path;
+    if (model != NULL && model[0] != '\0') {
+        argv[n++] = "-m";
+        argv[n++] = (char *)model;
+    }
+    argv[n++] = "-r";
+    argv[n++] = (char *)res;
+    if (wm != NULL) {
+        argv[n++] = (char *)wm;
+    }
+    argv[n] = NULL;
+    execv(path, argv);
+    _exit(127);
+}
+
+static void wait_child(pid_t pid)
+{
+    if (pid > 0) {
+        int status;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) { }
+    }
+}
+
+/* Run imggrabber writing to out_fd, optionally through `base64`. */
+static void run_grabber(const char *prefix, const char *model, const char *res,
+                        const char *wm, int out_fd, int use_base64)
+{
+    if (!use_base64) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            exec_imggrabber(prefix, model, res, wm, -1, out_fd);
+        }
+        wait_child(pid);
+        return;
+    }
+    int pfd[2];
+    if (pipe(pfd) != 0) {
+        return;
+    }
+    pid_t p1 = fork();
+    if (p1 == 0) {
+        close(pfd[0]);
+        exec_imggrabber(prefix, model, res, wm, -1, pfd[1]);
+    }
+    pid_t p2 = fork();
+    if (p2 == 0) {
+        close(pfd[1]);
+        if (out_fd >= 0 && out_fd != STDOUT_FILENO) {
+            dup2(out_fd, STDOUT_FILENO);
+        }
+        if (pfd[0] != STDIN_FILENO) {
+            dup2(pfd[0], STDIN_FILENO);
+        }
+        char *argv[2];
+        argv[0] = "base64";
+        argv[1] = NULL;
+        execvp("base64", argv);
+        _exit(127);
+    }
+    close(pfd[0]);
+    close(pfd[1]);
+    wait_child(p1);
+    wait_child(p2);
+}
+
+static int cgi_snapshot(void)
+{
+    const char *q = getenv("QUERY_STRING");
+    if (bad_query(q)) {
+        json_bool_response(0);
+        return 0;
+    }
+    if (q == NULL) {
+        q = "";
+    }
+    const char *prefix = prefix_getenv();
+    char base64[8] = "no", watermark[8] = "no", out_file[512] = "none";
+    char res[16] = "high";
+
+    for (int i = 1; i <= 4; i++) {
+        char field[1024], conf[512], val[512];
+        cut_field(q, '&', i, field, sizeof(field));
+        cut_field(field, '=', 1, conf, sizeof(conf));
+        cut_field(field, '=', 2, val, sizeof(val));
+        if (strcmp(conf, "res") == 0) {
+            if (strcmp(val, "low") == 0 || strcmp(val, "high") == 0) {
+                copy_str(res, sizeof(res), val);
+            }
+        } else if (strcmp(conf, "watermark") == 0) {
+            if (strcmp(val, "yes") == 0 || strcmp(val, "no") == 0) {
+                copy_str(watermark, sizeof(watermark), val);
+            }
+        } else if (strcmp(conf, "base64") == 0) {
+            if (strcmp(val, "yes") == 0 || strcmp(val, "no") == 0) {
+                copy_str(base64, sizeof(base64), val);
+            }
+        } else if (strcmp(conf, "file") == 0) {
+            copy_str(out_file, sizeof(out_file), val);
+        }
+    }
+
+    char mpath[512];
+    snprintf(mpath, sizeof(mpath), "%s/model_suffix", prefix);
+    char *model = yi_conf_read_trimmed(mpath);
+
+    int redirect = 0;
+    struct stat st;
+    if (valid_basename(out_file) && strcmp(out_file, "none") != 0 &&
+        stat("/tmp/sd/record", &st) == 0 && S_ISDIR(st.st_mode)) {
+        redirect = 1;
+    }
+    const char *wm = strcmp(watermark, "yes") == 0 ? "-w" : NULL;
+    int use_b64 = strcmp(base64, "yes") == 0;
+
+    if (redirect) {
+        char outpath[1024];
+        snprintf(outpath, sizeof(outpath), "/tmp/sd/record/%s", out_file);
+        int fd = open(outpath, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (fd < 0) {
+            free(model);
+            json_bool_response(0);
+            return 0;
+        }
+        fflush(stdout);
+        run_grabber(prefix, model, res, wm, fd, use_b64);
+        close(fd);
+        free(model);
+        json_bool_response(1);
+        return 0;
+    }
+
+    if (use_b64) {
+        printf("Content-type: image/jpeg;base64\r\n\r\n");
+    } else {
+        printf("Content-type: image/jpeg\r\n\r\n");
+    }
+    fflush(stdout);
+    run_grabber(prefix, model, res, wm, STDOUT_FILENO, use_b64);
+    free(model);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     (void)argc;
@@ -511,6 +798,12 @@ int main(int argc, char **argv)
     }
     if (strcmp(prog, "service.sh") == 0) {
         return cgi_service();
+    }
+    if (strcmp(prog, "camera_settings.sh") == 0) {
+        return cgi_camera_settings();
+    }
+    if (strcmp(prog, "snapshot.sh") == 0) {
+        return cgi_snapshot();
     }
     json_error();
     return 0;
