@@ -15,7 +15,7 @@ start_rtsp()
 
 stop_rtsp()
 {
-    killall wd.sh
+    killall wd.sh yi-watchdog
     killall rtsp_server_yi
     killall rRTSPServer
     killall h264grabber
