@@ -61,8 +61,8 @@ check_rtsp()
 #                killall -q h264grabber2
                 sleep 1
                 restart_rtsp
+                COUNTER_L=0
             fi
-            COUNTER_L=0
         fi
         if [[ $(get_config RTSP_STREAM) == "high" ]] || [[ $(get_config RTSP_STREAM) == "both" ]]; then
             if [ "$CPU_1_H" == "" ] || [ "$CPU_2" == "" ]; then
@@ -72,8 +72,8 @@ check_rtsp()
 #                killall -q h264grabber2
                 sleep 1
                 restart_rtsp
+                COUNTER_H=0
             fi
-            COUNTER_H=0
         fi
         if [ $SOCKET -gt 0 ]; then
             if [ "$CPU_1_L" == "0.0" ] && [ "$CPU_2" == "0.0" ]; then
@@ -138,8 +138,8 @@ check_rtsp_alt()
                 killall -q $H264GRABBER_H
                 sleep 1
                 restart_rtsp
+                COUNTER_L=0
             fi
-            COUNTER_L=0
         fi
         if [[ $(get_config RTSP_STREAM) == "high" ]] || [[ $(get_config RTSP_STREAM) == "both" ]]; then
             if [ "$CPU_1_H" == "" ] || [ "$CPU_2" == "" ]; then
@@ -149,8 +149,8 @@ check_rtsp_alt()
                 killall -q $H264GRABBER_H
                 sleep 1
                 restart_rtsp
+                COUNTER_H=0
             fi
-            COUNTER_H=0
         fi
     else
         echo "Camera is swiched off no rtsp restart needed" >> $LOG_FILE
@@ -182,8 +182,8 @@ check_rtsp_go2rtc()
                 killall -q $H264GRABBER_H
                 sleep 1
                 restart_rtsp
+                COUNTER_L=0
             fi
-            COUNTER_L=0
         fi
         if [[ $(get_config RTSP_STREAM) == "high" ]] || [[ $(get_config RTSP_STREAM) == "both" ]]; then
             if [ "$CPU_1_H" == "" ] || [ "$CPU_2" == "" ]; then
@@ -193,8 +193,8 @@ check_rtsp_go2rtc()
                 killall -q $H264GRABBER_H
                 sleep 1
                 restart_rtsp
+                COUNTER_H=0
             fi
-            COUNTER_H=0
         fi
     else
         echo "Camera is swiched off no rtsp restart needed" >> $LOG_FILE
@@ -227,17 +227,17 @@ check_mqtt()
 check_wifi()
 {
     if ! wpa_cli -i wlan0 status 2>&1 | grep -q "wpa_state=COMPLETED"; then
-        if [ -e "$LOGFILE" ]; then
-            /usr/bin/tail -n 145 "$LOGFILE" > "$LOGFILE.tmp" && mv "$LOGFILE.tmp" "$LOGFILE"
+        if [ -e "$LOGWIFI_FILE" ]; then
+            /usr/bin/tail -n 145 "$LOGWIFI_FILE" > "$LOGWIFI_FILE.tmp" && mv "$LOGWIFI_FILE.tmp" "$LOGWIFI_FILE"
         fi
-        echo -e "$(date): Wifi connection lost:\n$(wpa_cli -i wlan0 status 2>&1)" >> "$LOGFILE"
+        echo -e "$(date): Wifi connection lost:\n$(wpa_cli -i wlan0 status 2>&1)" >> "$LOGWIFI_FILE"
         failsafecounter=$((failsafecounter + 1))
         if [ "$failsafecounter" -ge 6 ]; then
-            echo -e "$(date): Wifi connection still could't be restored. Restarting." >> "$LOGFILE"
+            echo -e "$(date): Wifi connection still could't be restored. Restarting." >> "$LOGWIFI_FILE"
             sync
             reboot -f
         else
-            echo -e "$(date): Attempting reconnect." >> "$LOGFILE"
+            echo -e "$(date): Attempting reconnect." >> "$LOGWIFI_FILE"
             sleep 2
             ifconfig wlan0 down
             sleep 1
@@ -245,6 +245,8 @@ check_wifi()
             sleep 1
             wpa_cli -i wlan0 reconfigure
         fi
+    else
+        failsafecounter=0
     fi
 }
 
@@ -289,7 +291,5 @@ do
     echo 1500 > /sys/class/net/eth0/mtu
     echo 1500 > /sys/class/net/wlan0/mtu
 
-    if [ $COUNTER_H -eq 0 ] && [ $COUNTER_L -eq 0 ]; then
-        sleep $INTERVAL
-    fi
+    sleep $INTERVAL
 done
