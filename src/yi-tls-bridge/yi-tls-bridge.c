@@ -491,11 +491,29 @@ static const int k_downstream_suites[] = {
     0
 };
 
-static int tls_write_all(mbedtls_ssl_context *ssl, const unsigned char *buf, size_t len)
+/* Wait for fd readiness; returns 0 ready, -1 error/timeout. */
+static int wait_fd(int fd, short events, int timeout_ms)
+{
+    struct pollfd pfd = { .fd = fd, .events = events };
+    int r;
+    do {
+        r = poll(&pfd, 1, timeout_ms);
+    } while (r < 0 && errno == EINTR);
+    if (r <= 0) {
+        return -1;
+    }
+    return (pfd.revents & (POLLERR | POLLNVAL)) ? -1 : 0;
+}
+
+static int tls_write_all(mbedtls_ssl_context *ssl, const unsigned char *buf, size_t len, int dst_fd)
 {
     while (len > 0) {
         int n = mbedtls_ssl_write(ssl, buf, len);
-        if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE) {
+        if (n == MBEDTLS_ERR_SSL_WANT_WRITE || n == MBEDTLS_ERR_SSL_WANT_READ) {
+            short ev = (n == MBEDTLS_ERR_SSL_WANT_WRITE) ? POLLOUT : POLLIN;
+            if (dst_fd < 0 || wait_fd(dst_fd, ev, IDLE_TIMEOUT_MS / 60) != 0) {
+                return -1;
+            }
             continue;
         }
         if (n <= 0) {
@@ -508,7 +526,7 @@ static int tls_write_all(mbedtls_ssl_context *ssl, const unsigned char *buf, siz
 }
 
 /* Move whatever is readable from src to dst. 0 = ok, 1 = clean close, -1 = error. */
-static int pump(mbedtls_ssl_context *src, mbedtls_ssl_context *dst, unsigned long *moved)
+static int pump(mbedtls_ssl_context *src, mbedtls_ssl_context *dst, int dst_fd, unsigned long *moved)
 {
     unsigned char buf[RELAY_BUF];
     do {
@@ -522,7 +540,7 @@ static int pump(mbedtls_ssl_context *src, mbedtls_ssl_context *dst, unsigned lon
         if (n < 0) {
             return -1;
         }
-        if (tls_write_all(dst, buf, (size_t)n) != 0) {
+        if (tls_write_all(dst, buf, (size_t)n, dst_fd) != 0) {
             return -1;
         }
         *moved += (unsigned long)n;
@@ -670,8 +688,8 @@ static void handle_client(const struct config *cfg, int client_fd)
                 break;
             }
         }
-        int a = pump(&down, &up, &bytes_up);
-        int b = pump(&up, &down, &bytes_down);
+        int a = pump(&down, &up, up_net.fd, &bytes_up);
+        int b = pump(&up, &down, down_net.fd, &bytes_down);
         if (a != 0 || b != 0) {
             break;
         }
@@ -709,7 +727,7 @@ static void on_sigchld(int sig)
             static const char msg[] = "{\"level\":\"fatal\",\"event\":\"dns_died\"}\n";
             if (write(STDERR_FILENO, msg, sizeof(msg) - 1) < 0) { /* nothing else to do */ }
             _exit(3);
-        } else {
+        } else if (g_children > 0) {
             g_children--;
         }
     }
@@ -1030,7 +1048,7 @@ static int fetch_once(const struct url_parts *u, mbedtls_x509_crt *ca, int out_f
     struct in_addr addr;
     char *hdr = calloc(1, FETCH_HDR_MAX + 1);
     unsigned char buf[RELAY_BUF];
-    int ret, status = -1;
+    int ret, status = -1, ssl_ready = 0;
 
     mbedtls_entropy_init(&entropy);
     mbedtls_ctr_drbg_init(&drbg);
@@ -1065,6 +1083,7 @@ static int fetch_once(const struct url_parts *u, mbedtls_x509_crt *ca, int out_f
         log_json("error", "fetch_setup", "%s", tls_err(ret));
         goto out;
     }
+    ssl_ready = 1;
     mbedtls_ssl_set_bio(&ssl, &net, mbedtls_net_send, NULL, mbedtls_net_recv_timeout);
     while ((ret = mbedtls_ssl_handshake(&ssl)) != 0) {
         if (ret != MBEDTLS_ERR_SSL_WANT_READ && ret != MBEDTLS_ERR_SSL_WANT_WRITE) {
@@ -1085,7 +1104,7 @@ static int fetch_once(const struct url_parts *u, mbedtls_x509_crt *ca, int out_f
                            "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: yi-hack\r\n"
                            "Accept: */*\r\n\r\n", u->path, u->host);
     if (req_len <= 0 || req_len >= FETCH_HDR_MAX ||
-        tls_write_all(&ssl, (unsigned char *)hdr, (size_t)req_len) != 0) {
+        tls_write_all(&ssl, (unsigned char *)hdr, (size_t)req_len, net.fd) != 0) {
         log_json("error", "fetch_request", "%s", u->host);
         goto out;
     }
@@ -1180,7 +1199,7 @@ static int fetch_once(const struct url_parts *u, mbedtls_x509_crt *ca, int out_f
     log_json("info", "fetched", "%s %ld bytes", u->host, total);
     status = 200;
 out:
-    if (net.fd >= 0) {
+    if (net.fd >= 0 && ssl_ready) {
         mbedtls_ssl_close_notify(&ssl);
     }
     mbedtls_net_free(&net);
@@ -1392,8 +1411,13 @@ int main(int argc, char **argv)
         load_blocklist(cfg.blocklist_file);
     }
     if (cfg.dns_enabled) {
+        sigset_t block, prev;
+        sigemptyset(&block);
+        sigaddset(&block, SIGCHLD);
+        sigprocmask(SIG_BLOCK, &block, &prev);
         pid_t dpid = fork();
         if (dpid == 0) {
+            sigprocmask(SIG_SETMASK, &prev, NULL);
             /* Die with the parent so a restart can rebind port 53. */
             prctl(PR_SET_PDEATHSIG, SIGTERM);
             if (getppid() == 1) {
@@ -1404,9 +1428,11 @@ int main(int argc, char **argv)
             _exit(1);
         }
         if (dpid < 0) {
+            sigprocmask(SIG_SETMASK, &prev, NULL);
             die("fork", strerror(errno));
         }
         g_dns_pid = dpid;
+        sigprocmask(SIG_SETMASK, &prev, NULL);
     }
     log_json("info", "started", "%s:%d -> %s:%d", cfg.listen_addr, cfg.listen_port,
              cfg.upstream_host, cfg.upstream_port);
