@@ -149,6 +149,11 @@ compiled ARM binaries built by `src/yi-tools` during the standard build:
   (`get_config`).
 - `bin/yi-watchdog` is the RTSP/MQTT/Wi-Fi watchdog; `script/wd.sh` is a
   thin wrapper that `exec`s it.
+- `bin/yi-service` implements the service control plane (`rtsp`, `onvif`,
+  `wsdd`, `ftpd`, `mqtt`, `mqtt-config`, `mp4record`, `all` start/stop/status);
+  `script/service.sh` is a thin wrapper that `exec`s it.
+- `script/yi-tls-bridge.sh` only dispatches to `bin/yi-tls-bridge` (`-S`
+  supervisor, `-H` hint), which runs the TLS bridge/DNS/CA/key state machine.
 - `www/cgi-bin/get_configs.sh`, `links.sh`, `service.sh`,
   `camera_settings.sh` and `snapshot.sh` are compiled handlers (the original
   shell sources remain under `src/www/httpd/cgi-bin/` as the fallback).
