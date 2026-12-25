@@ -55,8 +55,10 @@ int get_model_suffix(char *model, int size)
             return -1;
         }
     }
-    if (fgets (model, size, fileStream) == NULL)
+    if (fgets (model, size, fileStream) == NULL) {
+        fclose(fileStream);
         return -2;
+    }
     fclose(fileStream);
     model[strcspn(model, "\r\n")] = '\0';
 

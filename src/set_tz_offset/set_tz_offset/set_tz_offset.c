@@ -468,6 +468,7 @@ int main(int argc, char **argv)
         ivalue = str2int(value) * 1000;
         if (ivalue == -1) {
             printf("Invalid value: %s\n", value);
+            mq_close(ipc_mq);
             return -2;
         }
         printf("Setting timezone to %d ms\n", ivalue);
