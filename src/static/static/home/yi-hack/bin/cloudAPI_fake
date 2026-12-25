@@ -5,8 +5,11 @@ YI_HACK_PREFIX="/home/yi-hack"
 
 get_config()
 {
-    key=$1
-    grep -w $1 $YI_HACK_PREFIX/$CONF_FILE | cut -d "=" -f2
+    while IFS= read -r _line; do
+        case $_line in
+            "$1="*) printf '%s' "${_line#*=}"; return ;;
+        esac
+    done < "$YI_HACK_PREFIX/$CONF_FILE"
 }
 
 while test $# -gt 0
