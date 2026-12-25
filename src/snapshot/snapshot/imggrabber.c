@@ -282,12 +282,13 @@ int frame_decode(unsigned char *outbuffer, unsigned char *p, int length, int h26
 {
     const AVCodec *codec;
     AVCodecContext *c= NULL;
-    AVFrame *picture;
+    AVFrame *picture = NULL;
     int got_picture = 0, len;
     FILE *fOut;
     uint8_t *inbuf;
     AVPacket *avpkt= NULL;
     int i, j, size;
+    int result = -2;
 
 //////////////////////////////////////////////////////////
 //                    Reading H264                      //
@@ -296,23 +297,29 @@ int frame_decode(unsigned char *outbuffer, unsigned char *p, int length, int h26
     if (debug) fprintf(stderr, "Starting decode\n");
 
     avpkt = av_packet_alloc();
+    if (avpkt == NULL) {
+        return -2;
+    }
 
     if (h26x == 4) {
         codec = avcodec_find_decoder(AV_CODEC_ID_H264);
         if (!codec) {
             if (debug) fprintf(stderr, "Codec h264 not found\n");
-            return -2;
+            goto out;
         }
     } else {
         codec = avcodec_find_decoder(AV_CODEC_ID_HEVC);
         if (!codec) {
             if (debug) fprintf(stderr, "Codec hevc not found\n");
-            return -2;
+            goto out;
         }
     }
 
     c = avcodec_alloc_context3(codec);
     picture = av_frame_alloc();
+    if (c == NULL || picture == NULL) {
+        goto out;
+    }
 
 #if LIBAVCODEC_VERSION_MAJOR < 60
     if((codec->capabilities) & AV_CODEC_CAP_TRUNCATED)
@@ -321,9 +328,7 @@ int frame_decode(unsigned char *outbuffer, unsigned char *p, int length, int h26
 
     if (avcodec_open2(c, codec, NULL) < 0) {
         if (debug) fprintf(stderr, "Could not open codec h264\n");
-        av_frame_free(&picture);
-        avcodec_free_context(&c);
-        return -2;
+        goto out;
     }
 
     // inbuf is already allocated in the main function
@@ -331,7 +336,6 @@ int frame_decode(unsigned char *outbuffer, unsigned char *p, int length, int h26
     memset(inbuf + length, 0, FF_INPUT_BUFFER_PADDING_SIZE);
 
     // Get only 1 frame
-    memcpy(inbuf, p, length);
     avpkt->size = length;
     avpkt->data = inbuf;
 
@@ -343,9 +347,7 @@ int frame_decode(unsigned char *outbuffer, unsigned char *p, int length, int h26
         len = avcodec_send_packet(c, avpkt);
         if (len < 0 && len != AVERROR(EAGAIN) && len != AVERROR_EOF) {
             if (debug) fprintf(stderr, "Error decoding frame\n");
-            av_frame_free(&picture);
-            avcodec_free_context(&c);
-            return -2;
+            goto out;
         } else {
             if (len >= 0)
                 avpkt->size = 0;
@@ -356,17 +358,13 @@ int frame_decode(unsigned char *outbuffer, unsigned char *p, int length, int h26
     }
     if(!got_picture) {
         if (debug) fprintf(stderr, "No input frame\n");
-        av_frame_free(&picture);
-        avcodec_free_context(&c);
-        return -2;
+        goto out;
     }
 
     if (c->width > max_width || c->height > max_height) {
         if (debug) fprintf(stderr, "Decoded frame %dx%d larger than buffer %dx%d, skipping\n",
                 c->width, c->height, max_width, max_height);
-        av_frame_free(&picture);
-        avcodec_free_context(&c);
-        return -2;
+        goto out;
     }
 
     if (debug) fprintf(stderr, "Writing yuv buffer\n");
@@ -379,11 +377,15 @@ int frame_decode(unsigned char *outbuffer, unsigned char *p, int length, int h26
         }
     }
 
+    result = 0;
+
+out:
     // Clean memory
     if (debug) fprintf(stderr, "Cleaning ffmpeg memory\n");
-    av_frame_free(&picture);
-    avcodec_free_context(&c);
-    return 0;
+    if (picture != NULL) av_frame_free(&picture);
+    if (c != NULL) avcodec_free_context(&c);
+    av_packet_free(&avpkt);
+    return result;
 }
 
 int add_watermark(unsigned char *buffer, int w_res, int h_res, struct tm *watermark_tm)
@@ -502,7 +504,7 @@ int main(int argc, char **argv)
     int fMem;
     unsigned int ivAddr, ipAddr;
     unsigned int size;
-    unsigned char *addr;
+    unsigned char *addr = NULL;
     unsigned char *bufferyuv, *bufferh26x;
     unsigned char check1[64], check2[64];
     int outlen;
@@ -704,11 +706,16 @@ int main(int argc, char **argv)
 
         // allocate buffer memory (header + data buffer)
         bufferyuv = (unsigned char *) malloc(size * sizeof(unsigned char));
+        if (bufferyuv == NULL) {
+            fprintf(stderr, "Unable to allocate memory\n");
+            return -2;
+        }
 
         // open /dev/mem and error checking
         fMem = open(memDevice, O_RDONLY); // | O_SYNC);
         if (fMem < 0) {
             fprintf(stderr, "Failed to open the /dev/mem\n");
+            free(bufferyuv);
             return -2;
         }
 
@@ -716,6 +723,8 @@ int main(int argc, char **argv)
         addr = (unsigned char *) (mmap(NULL, size, PROT_READ, MAP_SHARED, fMem, ipAddr));
         if (addr == MAP_FAILED) {
             fprintf(stderr, "Failed to map memory\n");
+            close(fMem);
+            free(bufferyuv);
             return -3;
         }
 
@@ -727,11 +736,19 @@ int main(int argc, char **argv)
         memset(check1, '\0', sizeof(check1));
         fillCheck(check2, sizeof(check2), bufferyuv, size);
 
+        int tries = 0;
         while (memcmp(check1, check2, sizeof(check1)) != 0) {
+            if (++tries > 200) {
+                fprintf(stderr, "Buffer did not settle after 200 copies\n");
+                free(bufferyuv);
+                munmap(addr, size);
+                return -4;
+            }
             if (debug) fprintf(stderr, "copy again buffer: len %d\n", size);
             memcpy(bufferyuv, addr, size);
             memcpy(check1, check2, sizeof(check1));
             fillCheck(check2, sizeof(check2), bufferyuv, size);
+            usleep(1000);
         }
 
         if (resolution == RESOLUTION_LOW) {
@@ -919,6 +936,7 @@ int main(int argc, char **argv)
         if (iret < 0) {
             fprintf(stderr, "Error adding watermark\n");
             if (bufferyuv != NULL) free(bufferyuv);
+            if (addr != NULL && addr != MAP_FAILED) munmap(addr, size);
             return -10;
         }
     }
@@ -927,6 +945,7 @@ int main(int argc, char **argv)
     if (YUVtoJPG("stdout", bufferyuv, width, height, width, height) < 0) {
         fprintf(stderr, "Error encoding jpeg file\n");
         if (bufferyuv != NULL) free(bufferyuv);
+        if (addr != NULL && addr != MAP_FAILED) munmap(addr, size);
         return -11;
     }
 
@@ -935,7 +954,7 @@ int main(int argc, char **argv)
     if (file[0] == '\0') {
         // Free memory
         if (debug) fprintf(stderr, "Free memory\n");
-        munmap(addr, size);
+        if (addr != NULL && addr != MAP_FAILED) munmap(addr, size);
     }
 
     return 0;
