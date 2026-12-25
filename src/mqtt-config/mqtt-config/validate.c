@@ -203,9 +203,10 @@ int extract_param(char *param, char *file, char *key, int index)
 
 static void run_argv(const char *path, char *const argv[], char *envs[], int envc)
 {
+    int i;
     pid_t pid = fork();
     if (pid == 0) {
-        for (int i = 0; i < envc; i++) {
+        for (i = 0; i < envc; i++) {
             char *eq = strchr(envs[i], '=');
             if (eq != NULL) {
                 *eq = '\0';
@@ -295,10 +296,11 @@ void run_command_pattern(const char *pattern, const char *arg)
         p = more ? r + 1 : r;
 
         char *eq = strchr(start, '=');
+        char *c;
         int is_env = 0;
         if (eq != NULL && eq != start && argc == 0) {
             is_env = 1;
-            for (char *c = start; c < eq; c++) {
+            for (c = start; c < eq; c++) {
                 if (!((*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z') ||
                       (*c >= '0' && *c <= '9') || *c == '_')) {
                     is_env = 0;
