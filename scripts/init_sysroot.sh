@@ -87,7 +87,13 @@ jffs2_copy()
     then
       echo "jefferson mode. Extracting content to \"$TMP_DIR\"."
       jefferson $JFFS2_FILE -d $TMP_DIR/tmp || exit 1
-      rsync -a $TMP_DIR/tmp/fs_1/* $DEST_DIR || exit 1
+      # jefferson >= 0.4 writes the tree directly into the destination;
+      # older releases nest it under fs_1/.
+      if [ -d "$TMP_DIR/tmp/fs_1" ]; then
+        rsync -a $TMP_DIR/tmp/fs_1/* $DEST_DIR || exit 1
+      else
+        rsync -a $TMP_DIR/tmp/* $DEST_DIR || exit 1
+      fi
     else
       jffs2_mount $JFFS2_FILE $TMP_DIR
       rsync -a $TMP_DIR/* $DEST_DIR
