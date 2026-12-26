@@ -221,15 +221,102 @@ data:
 
 ## Build your own firmware
 If you want to build your own firmware, clone this git and compile using a linux machine.
-Quick explanation:
-- Download and install the SDK for MStar platform: the file name is "MStar MSC3XX SDK.zip" (Google is your friend).
-- Prepare the system installing all the necessary packages.
-- Or you can use the following docker image https://hub.docker.com/r/borodiliz/yi-hack (thanks to@ borodiliz).
-- Copy original home and rootfs partition files to ./stock_firmware/... (don't ask me where to find them).
-- git submodule update --init
-- ./scripts/init_sysroot.all.sh
-- ./scripts/compile.sh
-- ./scripts/pack_fw.all.sh
+
+### What you need
+
+1. **Toolchain** — the vendor cross compiler from the MStar MSC3XX SDK
+   (`arm-linux-gnueabihf-4.8.3-201404`, glibc 2.19). The scripts expect it at
+   `/opt/yi/arm-linux-gnueabihf-4.8.3-201404`; if yours is unpacked elsewhere, link it instead of
+   editing the ~30 scripts that use that path, e.g. for a toolchain at
+   `/opt/arm-linux-gnueabihf-4.8.3-201404`:
+   `mkdir -p /opt/yi && ln -s /opt/arm-linux-gnueabihf-4.8.3-201404 /opt/yi/arm-linux-gnueabihf-4.8.3-201404`.
+2. **Image tools** — the stock jffs2 images are unpacked with `jefferson`
+   (`pip install jefferson`) or mounted with `mtdram`/`mtdblock` (kernel modules, root). Packing needs
+   `mkfs.jffs2` / `jffs2dump` (mtd-utils) and `7za` (p7zip-full).
+3. **Build host** — the vendor gcc is 32-bit, so on a 64-bit host it needs the i386 runtime libs.
+   A Debian bookworm container image works well (the community image
+   https://hub.docker.com/r/borodiliz/yi-hack also exists); the set used for this fork is:
+
+   ```dockerfile
+   FROM debian:bookworm
+   ENV DEBIAN_FRONTEND=noninteractive
+   RUN dpkg --add-architecture i386 && apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+       build-essential autoconf automake libtool cmake pkg-config wget curl \
+       ca-certificates bzip2 xz-utils rsync file python3 perl patch bison flex \
+       texinfo unzip git gawk sed gettext libtool-bin yui-compressor libxml2-utils \
+       libc6:i386 libstdc++6:i386 zlib1g:i386 \
+       mtd-utils p7zip-full python3-pip python3-setuptools \
+       && pip3 install --no-cache-dir --break-system-packages jefferson
+   ```
+
+   Run the scripts inside it as root, with the repo and `/opt` mounted. Because root inside the
+   container is not the checkout owner, git refuses the submodules unless `safe.directory` is forced:
+
+   ```bash
+   docker run --rm --network none --user 0:0 \
+     -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+     -v "$PWD":/work -v /opt:/opt -w /work yi-mstar-build:bookworm bash -c './scripts/compile.sh'
+   ```
+
+   The container writes files as root; afterwards return them to your user, e.g.
+   `chown -R 1000:1000 out sysroot build stock_firmware`.
+
+### Stock firmware sources
+`pack_fw.sh` does not build an image from nothing: it overlays `build/` onto the stock partitions,
+so it needs the original `home` and `sys` (rootfs) partition images for the target variant. Two
+sources work:
+
+- **Dump from your own camera (preferred)** — this is the only way to keep the device's exact
+  stock version. Put the images in `stock_firmware/<file prefix>/` as `home_<id>.jffs2` and
+  `sys_<id>.jffs2` (raw MTD dumps), or as `home_<id>.tgz` / `sys_<id>.tgz` holding the extracted
+  directory trees. See `stock_firmware/README.md`.
+- **Upstream release images (fallback when no dump exists)** — the release asset
+  `<id>_<VERSION>.tgz` from https://github.com/roleoroleo/yi-hack-MStar/releases (use the tag that
+  matches `VERSION` in this repo) contains the raw jffs2 files `home_<id>` and `sys_<id>` for that
+  variant, built from that variant's stock partitions:
+
+  ```bash
+  curl -sLO https://github.com/roleoroleo/yi-hack-MStar/releases/download/0.5.8/y203c_0.5.8.tgz
+  tar xzf y203c_0.5.8.tgz
+  cp home_y203c stock_firmware/y203c/home_y203c.jffs2
+  cp sys_y203c  stock_firmware/y203c/sys_y203c.jffs2
+  ```
+
+  Same variant and version, so the overlay produces an equivalent image; the trade-off is that the
+  base is upstream's stock baseline instead of your camera's dump. Swap in real dumps and rerun the
+  extraction/packing steps whenever you have them.
+
+### Pick the variant
+Use the "Supported cameras" table with both the serial prefix (first 4 characters) and the stock
+firmware version — one prefix can match two rows (e.g. 9FUS with 4.5.0* → y203c, 9FUS with 4.2.0*
+→ y25). Never flash files from another row.
+
+### Procedure (one variant)
+1. `git submodule update --init` (once per checkout).
+2. `./scripts/compile.sh` — builds every module into `build/`. It deletes `build/` first, and the
+   module-filter argument does not change that, so always compile all modules and recompile after
+   any commit (an older `build/` silently ships stale files).
+3. `./scripts/init_sysroot.sh <id>` — unpacks `stock_firmware/<id>/` into
+   `sysroot/<id>/{home,rootfs}`. Delete `sysroot/<id>` first to re-extract (the script refuses an
+   existing directory). With `jefferson` on PATH it unpacks the jffs2 images (both the modern layout,
+   which writes the tree directly to the destination, and the older `fs_1/` layout); without it the
+   images are mounted through `mtdram`/`mtdblock` and need root.
+4. `./scripts/pack_fw.sh <id>` — overlays `build/rootfs` + `build/home`, drops `iperf`/`back.bin`,
+   patches `init.sh`, refreshes `defaults.7z`, `version` and `model_suffix`, and writes
+   `out/<id>/home_<id>`, `out/<id>/sys_<id>` and `<id>_<VERSION>.tgz`.
+5. Verify the result by unpacking it (not from the pack log): `jffs2dump -c -e out/<id>/home_<id>`
+   (and `sys_<id>`) exits 0; in the unpacked home tree check `yi-hack/version` equals `VERSION`,
+   `model_suffix` equals `<id>`, `yi-hack/bin/yi-{conf,service,watchdog,tls-bridge}` and
+   `www/cgi-bin/*.sh` are ARM EABI5 ELF files, `zcat www/js/jquery.min.js.gz` shows the expected
+   jQuery version, and the speak page is linked; in the sys tree `etc/init.d/yi-hack` exists and
+   `bin/iperf` does not.
+6. Flash: FAT32 SD card with all files removed, copy `home_<id>` and `sys_<id>` to the card root
+   (or extract the tgz there), insert and power on. Back up the camera partitions first — the
+   firmware overwrites the stock system.
+
+`*_all.sh` wrappers (`init_sysroot.all.sh`, `pack_fw.all.sh`) loop over every variant in
+`scripts/common.sh` and therefore need stock images for all of them.
+
 
 ### Dev tips
 - If you kill the "rmm" process, the watchdog will reset the camera. This can be prevented by kicking it yourself in a seperate shell: while [ 1 ] ; do sleep 1; echo .; echo V > /dev/watchdog; done
