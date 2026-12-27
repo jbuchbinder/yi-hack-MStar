@@ -131,6 +131,27 @@ for ROW in $ROWS; do
         VALUE=$(echo $VALUE | sed 's/;/\\n/g')
         cat $CONF_FILE.template > $CONF_FILE
         echo -e $VALUE >> $CONF_FILE
+    elif [ "$KEY" == "TAILNET_PORTS" ] ; then
+        case "$VALUE" in
+            ''|*[!0-9,]* )
+                ;;
+            * )
+                if [ ${#VALUE} -le 40 ]; then
+                    VALUE=$(echo "$VALUE" | sedencode)
+                    sed -i "s/^\(${KEY}\s*=\s*\).*$/\1${VALUE}/" $CONF_FILE
+                fi
+                ;;
+        esac
+    elif [ "$KEY" == "TAILNET_HOSTNAME" ] ; then
+        if $(validateString "$VALUE"); then
+            VALUE=$(echo "$VALUE" | sedencode)
+            sed -i "s/^\(${KEY}\s*=\s*\).*$/\1${VALUE}/" $CONF_FILE
+        fi
+    elif [ "$KEY" == "TAILNET_AUTH_KEY" ] ; then
+        if $(validateString "$VALUE") && [ ${#VALUE} -le 128 ]; then
+            VALUE=$(echo "$VALUE" | sedencode)
+            sed -i "s/^\(${KEY}\s*=\s*\).*$/\1${VALUE}/" $CONF_FILE
+        fi
     elif [ "$KEY" == "TIMELAPSE_DT" ] ; then
         if $(validateDT $VALUE); then
             sed -i "s/^\(${KEY}\s*=\s*\).*$/\1${VALUE}/" $CONF_FILE

@@ -1,0 +1,95 @@
+<div class="row">
+    <div class="twelve columns">
+        <div class="row">
+            <div class="twelve columns">
+                <h3 class="no-margin inline-block" id="header">Tailnet</h3>
+                <h6 id="loading-tailnet-status" class="float-right loading-text"></h6>
+            </div>
+        </div>
+        <hr class="tiny-margin"/>
+        <div class="row">
+            <p>
+                Link this camera to a Tailscale tailnet through the optional tailnet forwarder
+                (<b>tailnetd</b>) stored on the SD card. The forwarder runs in userspace (no kernel
+                module, no tun interface) and exposes the selected camera TCP ports on the camera's
+                tailnet address.
+            </p>
+        </div>
+        <div class="row">
+            <div class="twelve columns configs-switch">
+                <table class="u-full-width padded-table config-table">
+                    <tbody>
+                    <tr class="row">
+                        <td>Enabled</td>
+                        <td>
+                            <label class="switch small">
+                                <input type="checkbox" id="enable-tailnet" data-key="TAILNET_ENABLE"/>
+                                <span class="slider round"></span>
+                                <span class="switch-text"></span>
+                            </label>
+                            <span class="switch-description">
+                                Start the tailnet forwarder at boot.
+                            </span>
+                        </td>
+                    </tr>
+                    <tr class="row">
+                        <td>Auth key</td>
+                        <td>
+                            <input class="u-full-width" type="text" placeholder="tskey-auth-..." data-key="TAILNET_AUTH_KEY" id="TAILNET_AUTH_KEY"/>
+                            <span class="switch-description">
+                                Tailscale auth key used to link the camera the first time.
+                                Leave empty to link interactively: after rebooting, open in a browser the
+                                auth URL written to /tmp/sd/yi-hack/tailnetd.log.
+                                The key can be cleared after the camera is linked.
+                            </span>
+                        </td>
+                    </tr>
+                    <tr class="row">
+                        <td>Hostname</td>
+                        <td>
+                            <input class="u-full-width" type="text" placeholder="yi-camera" data-key="TAILNET_HOSTNAME" id="TAILNET_HOSTNAME"/>
+                            <span class="switch-description">
+                                Hostname requested on the tailnet. Empty uses the camera hostname.
+                            </span>
+                        </td>
+                    </tr>
+                    <tr class="row">
+                        <td>Ports</td>
+                        <td>
+                            <input class="u-full-width" type="text" placeholder="80,554" data-key="TAILNET_PORTS" id="TAILNET_PORTS"/>
+                            <span class="switch-description">
+                                Comma separated TCP ports forwarded from the tailnet to the same port on
+                                127.0.0.1 (80 = web UI, 554 = RTSP).
+                            </span>
+                        </td>
+                    </tr>
+                    <tr class="row">
+                        <td>Status</td>
+                        <td>
+                            <span id="tailnet-status" class="switch-description"></span>
+                        </td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        <div class="row">
+            <p class="switch-description">
+                The forwarder binary must be copied to the SD card as
+                <code>/tmp/sd/yi-hack/bin/tailnetd</code> (built with
+                <code>scripts/build-tailnetd.sh</code>). The node keys are kept on the SD card under
+                <code>/tmp/sd/yi-hack/tailscale/</code> and the log is
+                <code>/tmp/sd/yi-hack/tailnetd.log</code>.
+            </p>
+        </div>
+
+        <div class="align-right">
+            <span class="strong">Any change will take effect after the reboot of the camera.</span>
+        </div>
+        <br/>
+        <div class="float-right">
+            <div class="padded-right save-text" id="save-tailnet-status"></div>
+            <input class="button-primary" type="button" id="button-save-tailnet" value="Save Configuration"/>
+        </div>
+    </div>
+</div>

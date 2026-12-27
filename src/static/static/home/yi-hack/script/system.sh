@@ -407,6 +407,9 @@ fi
 
 unset TZ
 
+# Start the optional tailnet (Tailscale) forwarder from the SD card
+$YI_HACK_PREFIX/script/tailnet.sh
+
 log "Starting custom startup.sh"
 if [ -f "/tmp/sd/yi-hack/startup.sh" ]; then
     /tmp/sd/yi-hack/startup.sh

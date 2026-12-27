@@ -92,7 +92,7 @@ validateKey()
 validateConfType()
 {
     case $1 in
-        system|camera|mqtt|mqtt_advertise|ptz_presets|proxychains )
+        system|camera|mqtt|mqtt_advertise|ptz_presets|proxychains|tailnet )
             return 0;;
         *)
             return 1;;

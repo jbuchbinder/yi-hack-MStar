@@ -6,6 +6,7 @@
  *   get_configs.sh   JSON dump of one configuration file
  *   links.sh         stream/snapshot URL list
  *   service.sh       service start/stop/status (status answered in-process)
+ *   tailnet.sh       status of the optional tailnet (Tailscale) forwarder
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -38,7 +39,7 @@ static int bad_query(const char *q)
 static int conf_type_ok(const char *t)
 {
     static const char *ok[] = { "system", "camera", "mqtt", "mqtt_advertise",
-                                "ptz_presets", "proxychains", NULL };
+                                "ptz_presets", "proxychains", "tailnet", NULL };
     for (int i = 0; ok[i] != NULL; i++) {
         if (strcmp(t, ok[i]) == 0) {
             return 1;
@@ -782,6 +783,46 @@ static int cgi_snapshot(void)
     return 0;
 }
 
+/*
+ * tailnet.sh - status of the optional tailnet (Tailscale) forwarder.
+ * Reports whether the service is enabled in etc/tailnet.conf, whether the
+ * tailnetd binary is present on the SD card and whether tailnetd is running.
+ */
+static int cgi_tailnet(void)
+{
+    const char *q = getenv("QUERY_STRING");
+    if (bad_query(q)) {
+        json_error();
+        return 0;
+    }
+
+    const char *prefix = prefix_getenv();
+    char conf[512];
+    snprintf(conf, sizeof(conf), "%s/etc/tailnet.conf", prefix);
+    char *enabled_val = conf_lookup(conf, "TAILNET_ENABLE");
+    int enabled = enabled_val != NULL && strcmp(enabled_val, "yes") == 0;
+    free(enabled_val);
+
+    /* YI_SD_PREFIX is a test-only override, like YI_PROC_ROOT. */
+    const char *sd = getenv("YI_SD_PREFIX");
+    if (sd == NULL || sd[0] == '\0') {
+        sd = "/tmp/sd";
+    }
+    char bin[512];
+    snprintf(bin, sizeof(bin), "%s/yi-hack/bin/tailnetd", sd);
+    int installed = access(bin, X_OK) == 0;
+    int running = proc_contains("tailnetd");
+
+    printf("Content-type: application/json\r\n\r\n");
+    printf("{\n");
+    printf("\"error\":\"false\",\n");
+    printf("\"enabled\":\"%s\",\n", enabled ? "yes" : "no");
+    printf("\"installed\":\"%s\",\n", installed ? "yes" : "no");
+    printf("\"running\":\"%s\"\n", running ? "yes" : "no");
+    printf("}\n");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     (void)argc;
@@ -804,6 +845,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(prog, "snapshot.sh") == 0) {
         return cgi_snapshot();
+    }
+    if (strcmp(prog, "tailnet.sh") == 0) {
+        return cgi_tailnet();
     }
     json_error();
     return 0;

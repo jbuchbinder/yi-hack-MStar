@@ -3,6 +3,7 @@
 SYSTEM_CONF_FILE="/home/yi-hack/etc/system.conf"
 CAMERA_CONF_FILE="/home/yi-hack/etc/camera.conf"
 MQTTV4_CONF_FILE="/home/yi-hack/etc/mqttv4.conf"
+TAILNET_CONF_FILE="/home/yi-hack/etc/tailnet.conf"
 
 PARMS1="
 HTTPD=yes
@@ -106,6 +107,12 @@ MQTT_RETAIN_MOTION_IMAGE=0
 MQTT_RETAIN_MOTION_FILES=0
 MQTT_RETAIN_SOUND_DETECTION=0"
 
+PARMS4="
+TAILNET_ENABLE=no
+TAILNET_AUTH_KEY=
+TAILNET_HOSTNAME=
+TAILNET_PORTS=80,554"
+
 if [ ! -f $SYSTEM_CONF_FILE ]; then
     touch $SYSTEM_CONF_FILE
 fi
@@ -144,6 +151,20 @@ do
         MATCH=$(cat $MQTTV4_CONF_FILE | grep ^$PAR=)
         if [ -z "$MATCH" ]; then
             echo "$i" >> $MQTTV4_CONF_FILE
+        fi
+    fi
+done
+
+if [ ! -f $TAILNET_CONF_FILE ]; then
+    touch $TAILNET_CONF_FILE
+fi
+for i in $PARMS4
+do
+    if [ ! -z "$i" ]; then
+        PAR=$(echo "$i" | cut -d= -f1)
+        MATCH=$(cat $TAILNET_CONF_FILE | grep ^$PAR=)
+        if [ -z "$MATCH" ]; then
+            echo "$i" >> $TAILNET_CONF_FILE
         fi
     fi
 done

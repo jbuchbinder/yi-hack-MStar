@@ -27,6 +27,7 @@ I have no time to support the project, so feel free to clone/fork this git and m
 - [Supported cameras](#supported-cameras)
 - [Is my cam supported?](#is-my-cam-supported)
 - [Home Assistant integration](#home-assistant-integration)
+- [Tailnet (Tailscale) forwarder](#tailnet-tailscale-forwarder)
 - [Build your own firmware](#build-your-own-firmware)
 - [Unbricking](#unbricking)
 - [License](#license)
@@ -108,6 +109,7 @@ This custom firmware contains features replicated from the [yi-hack-MStar](https
   - Swap File on SD.
   - Online firmware upgrade.
   - Load/save/reset configuration.
+  - Tailnet (Tailscale) forwarder - optional SD-card daemon that links the camera to a tailnet in userspace and forwards TCP ports (web UI, RTSP); configured from the "Tailnet" web page.
 
 - ADDITIONAL FEATURES
   - Google Drive synchronization - https://github.com/roleoroleo/yi-hack-MStar.gdrive
@@ -218,6 +220,32 @@ data:
   message: "All your base are belong to us."
   volume: '-8'
 ``` 
+
+## Tailnet (Tailscale) forwarder
+The web UI has a **Tailnet** page that can link the camera to a
+[Tailscale](https://tailscale.com) tailnet through an optional forwarder
+daemon, `tailnetd`, kept on the SD card (it is not part of the flash image).
+
+- `tailnetd` is built from source in [`tailnetd/`](tailnetd/README.md) with
+  `./scripts/build-tailnetd.sh` and copied to the SD card as
+  `/tmp/sd/yi-hack/bin/tailnetd`. It is a static armv7 musl binary (~6.3 MB)
+  using [tailscale-rs](https://github.com/tailscale/tailscale-rs) in userspace
+  mode: no `/dev/net/tun`, no kernel module, no root needed.
+- Configuration lives in `/home/yi-hack/etc/tailnet.conf` and is edited on the
+  Tailnet page: enable/disable, Tailscale auth key (or leave empty to link via
+  the login URL printed in `/tmp/sd/yi-hack/tailnetd.log`), the hostname to
+  request and the comma separated TCP ports to forward from the tailnet to
+  `127.0.0.1` (default `80,554` = web UI and RTSP).
+- `/home/yi-hack/script/tailnet.sh` starts the daemon at boot (from
+  `system.sh`) under a restart loop; node keys are kept on the SD card in
+  `/tmp/sd/yi-hack/tailscale/tsrs_keys.json`. The page shows whether the
+  binary is present on the SD card and whether the daemon is running.
+- Limitations: tailscale-rs is experimental upstream (no MagicDNS/Serve/Funnel,
+  no subnet router/exit node, 32-bit ARM is not an upstream-supported target,
+  network-loss panics are handled by restarting the daemon, UDP receive
+  buffers are not tuned yet). Use ACLs/tags on the tailnet to restrict who can
+  reach the forwarded ports. Details and manual usage are in
+  [`tailnetd/README.md`](tailnetd/README.md).
 
 ## Build your own firmware
 If you want to build your own firmware, clone this git and compile using a linux machine.

@@ -11,7 +11,7 @@ mkdir -p "$T/etc" "$T/bin" "$T/www/cgi-bin" "$T/script" "$T/proc"
 
 gcc -std=gnu99 -Os -Wall -Wextra -Werror -o "$T/yi-cgi" "$D/yi-cgi.c" "$D/yi_conf.c"
 gcc -std=gnu99 -Os -Wall -Wextra -Werror -o "$T/bin/yi-conf" "$D/yi-conf.c" "$D/yi_conf.c"
-for f in system.conf camera.conf mqttv4.conf mqtt_advertise.conf ptz_presets.conf hostname; do
+for f in system.conf camera.conf mqttv4.conf mqtt_advertise.conf ptz_presets.conf tailnet.conf hostname; do
     cp "$R/src/static/static/home/yi-hack/etc/$f" "$T/etc/"
 done
 printf 'America/New_York\n' > "$T/etc/TZ"
@@ -62,7 +62,7 @@ check() { # label shell_out c_out
 
 # ---- get_configs.sh ----
 for cs in conf=system conf=camera conf=mqtt conf=mqtt_advertise conf=ptz_presets \
-          conf=proxychains "conf=system&x=1" conf=bogus "conf=sys;tem" "" \
+          conf=proxychains conf=tailnet "conf=system&x=1" conf=bogus "conf=sys;tem" "" \
           "conf=system'" foo=bar "conf=camera&conf=mqtt" conf=system=extra \
           x=conf=system; do
     QUERY_STRING="$cs" YI_HACK_PREFIX="$T" bash "$T/www/cgi-bin/get_configs.sh" \
@@ -212,6 +212,43 @@ if [ -d /tmp/sd/record ]; then
     fi
 else
     echo "SKIP: snapshot redirect cases (/tmp/sd/record unavailable)"
+fi
+
+# ---- tailnet.sh (status CGI, C only) ----
+cp "$T/yi-cgi" "$T/tailnet.sh"
+mkdir -p "$T/sd/yi-hack/bin"
+printf '#!/bin/sh\nexit 0\n' > "$T/sd/yi-hack/bin/tailnetd"
+chmod +x "$T/sd/yi-hack/bin/tailnetd"
+tailnet_status() { # label expected_grep...
+    label=$1; shift
+    QUERY_STRING="status=1" YI_HACK_PREFIX="$T" YI_SD_PREFIX="$T/sd" YI_PROC_ROOT="$T" \
+        "$T/tailnet.sh" > "$T/tailnet.out" 2>/dev/null || true
+    for pat in "$@"; do
+        if grep -qF "$pat" "$T/tailnet.out"; then
+            echo "PASS: tailnet [$label] $pat"
+        else
+            echo "FAIL: tailnet [$label] $pat"
+            cat "$T/tailnet.out"
+            fail=1
+        fi
+    done
+}
+tailnet_status disabled '"enabled":"no"' '"installed":"yes"' '"running":"no"'
+sed -i 's/^TAILNET_ENABLE=.*/TAILNET_ENABLE=yes/' "$T/etc/tailnet.conf"
+mkdir -p "$T/proc/4321"
+printf 'tailnetd\n' > "$T/proc/4321/comm"
+printf 'tailnetd\0--ports\0' > "$T/proc/4321/cmdline"
+tailnet_status enabled '"error":"false"' '"enabled":"yes"' '"running":"yes"'
+rm -f "$T/sd/yi-hack/bin/tailnetd"
+tailnet_status missing-binary '"installed":"no"'
+QUERY_STRING='x=;' YI_HACK_PREFIX="$T" YI_SD_PREFIX="$T/sd" YI_PROC_ROOT="$T" \
+    "$T/tailnet.sh" > "$T/tailnet.out" 2>/dev/null || true
+if grep -qF '"error":"true"' "$T/tailnet.out"; then
+    echo "PASS: tailnet bad query"
+else
+    echo "FAIL: tailnet bad query"
+    cat "$T/tailnet.out"
+    fail=1
 fi
 
 [ "$fail" -eq 0 ] || exit 1

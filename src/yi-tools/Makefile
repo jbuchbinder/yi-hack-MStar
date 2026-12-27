@@ -45,6 +45,7 @@ install: yi-conf yi-watchdog yi-cgi yi-service
 	cp yi-cgi ./_install/www/cgi-bin/service.sh
 	cp yi-cgi ./_install/www/cgi-bin/camera_settings.sh
 	cp yi-cgi ./_install/www/cgi-bin/snapshot.sh
+	cp yi-cgi ./_install/www/cgi-bin/tailnet.sh
 
 clean:
 	rm -f yi-conf yi-cgi yi-watchdog yi-service yi-conf.o yi_conf.o yi-cgi.o yi-watchdog.o yi-service.o
