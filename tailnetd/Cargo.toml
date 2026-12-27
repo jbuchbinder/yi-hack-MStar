@@ -1,0 +1,24 @@
+[package]
+name = "tailnetd"
+version = "0.1.0"
+edition = "2021"
+description = "Minimal Tailscale TCP forwarder for the yi-hack-MStar camera firmware"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+# Official Tailscale Rust implementation (experimental upstream, 32-bit ARM is
+# not a supported target there; see README.md).
+tailscale = "0.8.1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+lto = true
+opt-level = "z"
+codegen-units = 1
+# Abort on panic so the supervisor loop in script/tailnet.sh restarts a node
+# whose actors died (tailscale-rs panics on network loss, upstream issue #439).
+panic = "abort"
+strip = true

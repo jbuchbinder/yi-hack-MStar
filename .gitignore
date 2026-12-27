@@ -43,3 +43,6 @@ src/yi-tools/root
 
 # Local Hermes planning/scratch workspace
 /.hermes/
+
+# Rust build output for tailnetd
+/tailnetd/target
