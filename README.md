@@ -159,6 +159,10 @@ compiled ARM binaries built by `src/yi-tools` during the standard build:
 - `www/cgi-bin/get_configs.sh`, `links.sh`, `service.sh`,
   `camera_settings.sh` and `snapshot.sh` are compiled handlers (the original
   shell sources remain under `src/www/httpd/cgi-bin/` as the fallback).
+- The Tailnet page's status endpoint `www/cgi-bin/tailnet.sh` is a compiled
+  handler in the same ELF (there is no shell source for it); it reports
+  whether the tailnet service is enabled, whether `tailnetd` is on the SD card
+  and whether the process is running.
 
 ## Supported cameras
 Currently this project supports only the following cameras:
@@ -288,6 +292,12 @@ If you want to build your own firmware, clone this git and compile using a linux
 
    The container writes files as root; afterwards return them to your user, e.g.
    `chown -R 1000:1000 out sysroot build stock_firmware`.
+4. **Optional: the `tailnetd` forwarder** — built separately from the image with
+   `./scripts/build-tailnetd.sh`, which needs `docker` and a `rustup` toolchain with the
+   `armv7-unknown-linux-musleabihf` target on the host (it uses the `tailnetd/Dockerfile` image
+   `yi-armv7-rust:bookworm`; the vendor toolchain is not used for it). Output:
+   `out/tailnetd/tailnetd`, copied to the SD card — see [Tailnet (Tailscale) forwarder](#tailnet-tailscale-forwarder)
+   and [`tailnetd/README.md`](tailnetd/README.md).
 
 ### Stock firmware sources
 `pack_fw.sh` does not build an image from nothing: it overlays `build/` onto the stock partitions,
@@ -336,14 +346,23 @@ firmware version — one prefix can match two rows (e.g. 9FUS with 4.5.0* → y2
    (and `sys_<id>`) exits 0; in the unpacked home tree check `yi-hack/version` equals `VERSION`,
    `model_suffix` equals `<id>`, `yi-hack/bin/yi-{conf,service,watchdog,tls-bridge}` and
    `www/cgi-bin/*.sh` are ARM EABI5 ELF files, `zcat www/js/jquery.min.js.gz` shows the expected
-   jQuery version, and the speak page is linked; in the sys tree `etc/init.d/yi-hack` exists and
-   `bin/iperf` does not.
+   jQuery version, and the speak page is linked; the tailnet pieces are present too:
+   `yi-hack/etc/tailnet.conf` (defaults `TAILNET_ENABLE=no`, `TAILNET_PORTS=80,554`), an executable
+   `yi-hack/script/tailnet.sh` called from `system.sh`, `www/pages/tailnet.html.gz`, the
+   `?page=tailnet` nav link in `www/index.html.gz` and the `www/cgi-bin/tailnet.sh` ELF; in the
+   sys tree `etc/init.d/yi-hack` exists and `bin/iperf` does not.
 6. Flash: FAT32 SD card with all files removed, copy `home_<id>` and `sys_<id>` to the card root
    (or extract the tgz there), insert and power on. Back up the camera partitions first — the
    firmware overwrites the stock system.
 
 `*_all.sh` wrappers (`init_sysroot.all.sh`, `pack_fw.all.sh`) loop over every variant in
 `scripts/common.sh` and therefore need stock images for all of them.
+
+### Host-side tests
+`sh src/yi-tools/test-cgi.sh` compiles `yi-cgi.c` with the host gcc and checks the compiled
+`get_configs.sh` / `service.sh` / `tailnet.sh` handlers (including parity with the shell config
+fallbacks) against an isolated fixture; run it after touching `src/yi-tools/` or
+`src/www/httpd/cgi-bin/`.
 
 
 ### Dev tips
